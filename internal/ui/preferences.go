@@ -18,6 +18,7 @@ const (
 	preferenceSubtitleLanguage
 	preferenceThumbnail
 	preferenceMetadata
+	preferenceRateLimit
 	preferenceReview
 	preferenceReturnToMetadata
 	preferenceCancel
@@ -105,6 +106,8 @@ func (m Model) adjustPreference(direction int) (Model, tea.Cmd) {
 		m.preferences.SaveThumbnail = !m.preferences.SaveThumbnail
 	case preferenceMetadata:
 		m.preferences.EmbedMetadata = !m.preferences.EmbedMetadata
+	case preferenceRateLimit:
+		m.notice = "Change the default speed limit with `mediafetch config`."
 	case preferenceReview:
 		return m.openReview()
 	case preferenceReturnToMetadata:
@@ -308,7 +311,7 @@ func (m Model) preferencesView() string {
 		lines = append(lines, m.preferenceRow(i, rows[i]))
 	}
 	lines = append(lines, "", sectionStyle.Render("Additional options"))
-	for i := preferenceSubtitles; i <= preferenceMetadata; i++ {
+	for i := preferenceSubtitles; i <= preferenceRateLimit; i++ {
 		if i == preferenceThumbnail {
 			lines = append(lines, "")
 		}
@@ -344,6 +347,10 @@ func (m Model) preferenceRows() []string {
 	if m.preferences.SubtitleLanguage != "" {
 		language = m.preferences.SubtitleLanguage
 	}
+	speedLimit := m.preferences.RateLimit
+	if speedLimit == "" {
+		speedLimit = "Unlimited"
+	}
 	return []string{
 		"Download type: " + downloadType,
 		"Video quality: " + quality,
@@ -354,6 +361,7 @@ func (m Model) preferenceRows() []string {
 		"Subtitle language: " + language,
 		"Save thumbnail: " + enabledLabel(m.preferences.SaveThumbnail),
 		"Embed metadata: " + enabledLabel(m.preferences.EmbedMetadata),
+		"Speed limit: " + speedLimit,
 		"Review download plan",
 		"Return to metadata",
 		"Cancel and return to welcome",
@@ -365,7 +373,7 @@ func (m Model) preferenceRow(index int, text string) string {
 	if index == m.selected {
 		return selectedStyle.Render("> " + text)
 	}
-	if index >= preferenceSubtitles && index <= preferenceMetadata {
+	if index >= preferenceSubtitles && index <= preferenceRateLimit {
 		return mutedStyle.Render("  " + text)
 	}
 	return normalStyle.Render("  " + text)
@@ -435,6 +443,9 @@ func (m Model) enabledOptions() string {
 	}
 	if m.preferences.EmbedMetadata {
 		enabled = append(enabled, "metadata")
+	}
+	if m.preferences.RateLimit != "" {
+		enabled = append(enabled, "speed limit "+m.preferences.RateLimit)
 	}
 	if len(enabled) == 0 {
 		return "None"

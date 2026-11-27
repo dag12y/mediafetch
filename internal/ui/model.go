@@ -28,6 +28,7 @@ const (
 	preferencesScreen
 	destinationEditScreen
 	reviewScreen
+	settingsScreen
 )
 
 type metadataInspector interface {
@@ -38,6 +39,11 @@ type metadataResultMsg struct {
 	requestID uint64
 	metadata  downloader.Metadata
 	err       error
+}
+
+type clipboardURLMsg struct {
+	url string
+	err error
 }
 
 type downloadEventMsg struct {
@@ -86,6 +92,8 @@ type Model struct {
 	metadata            *downloader.Metadata
 	preferences         downloader.Preferences
 	preferencesReady    bool
+	defaultPreferences  *downloader.Preferences
+	fetchClipboard      func() (string, error)
 	qualityOptions      []downloader.Quality
 	subtitleOptions     []downloader.SubtitleLanguage
 	plan                *downloader.ExecutionPlan
@@ -104,6 +112,12 @@ type Model struct {
 	downloadError       string
 	downloadCancelled   bool
 	quitAfterCleanup    bool
+	openFile            func(string) error
+	openFolder          func(string) error
+	notify              func(string, string) error
+	notifications       bool
+	recordDownload      func(downloader.Metadata, downloader.ExecutionPlan, downloader.DownloadResult) error
+	desktopMessage      string
 }
 
 func NewModel(version string, dependencies []downloader.Dependency) Model {
@@ -152,6 +166,26 @@ func (m *Model) SetExecutor(executor downloader.Executor) {
 	m.executor = executor
 }
 
+func (m *Model) SetDefaultPreferences(preferences downloader.Preferences) {
+	copy := preferences
+	m.defaultPreferences = &copy
+}
+
+func (m *Model) SetClipboardFetcher(fetch func() (string, error)) {
+	m.fetchClipboard = fetch
+}
+
+func (m *Model) SetDesktopActions(openFile, openFolder func(string) error, notify func(string, string) error, notifications bool) {
+	m.openFile = openFile
+	m.openFolder = openFolder
+	m.notify = notify
+	m.notifications = notifications
+}
+
+func (m *Model) SetDownloadRecorder(recorder func(downloader.Metadata, downloader.ExecutionPlan, downloader.DownloadResult) error) {
+	m.recordDownload = recorder
+}
+
 // NewModelWithURL opens directly to the URL field with an initial value.
 func NewModelWithURL(version string, dependencies []downloader.Dependency, initialURL string) Model {
 	model := NewModel(version, dependencies)
@@ -175,8 +209,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case metadataResultMsg:
 		return m.updateMetadataResult(msg)
+	case clipboardURLMsg:
+		return m.updateClipboardURL(msg)
 	case downloadEventMsg:
 		return m.updateDownloadEvent(msg)
+	case desktopActionMsg:
+		if msg.err != nil {
+			m.desktopMessage = sanitizeOutput(msg.err.Error())
+		} else {
+			m.desktopMessage = msg.message
+		}
+		return m, nil
 	case spinner.TickMsg:
 		if m.screen == fetchingScreen {
 			var cmd tea.Cmd
@@ -242,6 +285,11 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateDestinationKey(msg, key)
 	case reviewScreen:
 		return m.updateReviewKey(key)
+	case settingsScreen:
+		if key == "esc" || key == "enter" {
+			m.screen = welcomeScreen
+			m.selected = 0
+		}
 	}
 	return m, nil
 }
@@ -251,14 +299,42 @@ func (m Model) updateWelcomeKey(key string) (tea.Model, tea.Cmd) {
 	case "esc":
 		return m, tea.Quit
 	case "up", "down":
-		m.selected = (m.selected + 1) % 2
+		m.selected = (m.selected + 1) % 4
 	case "enter":
 		if m.selected == 0 {
 			return m.beginURLInput(true)
 		}
+		if m.selected == 1 {
+			if m.fetchClipboard == nil {
+				m.notice = "Clipboard integration is unavailable; use `mediafetch --clipboard`."
+				return m, nil
+			}
+			fetch := m.fetchClipboard
+			return m, func() tea.Msg {
+				value, err := fetch()
+				return clipboardURLMsg{url: value, err: err}
+			}
+		}
+		if m.selected == 2 {
+			m.screen = settingsScreen
+			m.selected = 0
+			return m, nil
+		}
 		return m, tea.Quit
 	}
+
 	return m, nil
+}
+
+func (m Model) updateClipboardURL(msg clipboardURLMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.notice = sanitizeOutput(msg.err.Error())
+		return m, nil
+	}
+	m, cmd := m.beginURLInput(true)
+	m.input.SetValue(msg.url)
+	m.input.CursorEnd()
+	return m, cmd
 }
 
 func (m Model) updateInputKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
@@ -403,9 +479,32 @@ func (m Model) updateMetadataResult(msg metadataResultMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.metadata = &msg.metadata
-	preferences, err := downloader.DefaultPreferences(msg.metadata)
-	if err != nil {
-		m.fetchError = sanitizeOutput(fmt.Sprintf("Could not initialize download preferences: %v", err))
+	preferences := downloader.Preferences{}
+	if m.defaultPreferences != nil {
+		preferences = *m.defaultPreferences
+	} else {
+		var err error
+		preferences, err = downloader.DefaultPreferences(msg.metadata)
+		if err != nil {
+			m.fetchError = sanitizeOutput(fmt.Sprintf("Could not initialize download preferences: %v", err))
+			m.screen = errorScreen
+			m.selected = 0
+			return m, nil
+		}
+	}
+	availableTypes := downloader.AvailableDownloadTypes(msg.metadata)
+	typeAvailable := false
+	for _, downloadType := range availableTypes {
+		if preferences.Type == downloadType {
+			typeAvailable = true
+			break
+		}
+	}
+	if !typeAvailable && len(availableTypes) > 0 {
+		preferences.Type = availableTypes[0]
+	}
+	if len(availableTypes) == 0 {
+		m.fetchError = "This media has no compatible video or audio formats."
 		m.screen = errorScreen
 		m.selected = 0
 		return m, nil
@@ -489,6 +588,8 @@ func (m Model) View() tea.View {
 		content = m.destinationView()
 	case reviewScreen:
 		content = m.reviewView()
+	case settingsScreen:
+		content = m.settingsView()
 	}
 	return tea.NewView(content)
 }
@@ -509,8 +610,50 @@ func (m Model) welcomeView() string {
 		}
 	}
 	lines = append(lines, "", sectionStyle.Render("Menu"))
-	lines = append(lines, m.menu([]string{"Start download", "Exit"})...)
+	lines = append(lines, m.menu([]string{"Start download", "Paste from clipboard", "Settings", "Exit"})...)
+	if m.notice != "" {
+		lines = append(lines, errorStyle.Render(sanitizeOutput(m.notice)))
+	}
 	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc / Ctrl+C quit"))
+	return m.page(lines...)
+}
+
+func (m Model) settingsView() string {
+	lines := []string{
+		m.header("Settings"),
+		subtitleStyle.Render("These defaults apply to new media inspections."),
+		"",
+		sectionStyle.Render("Download defaults"),
+	}
+	if m.defaultPreferences != nil {
+		preferences := m.defaultPreferences
+		speedLimit := preferences.RateLimit
+		if speedLimit == "" {
+			speedLimit = "Unlimited"
+		}
+		lines = append(lines,
+			"Download type: "+sanitizeOutput(string(preferences.Type)),
+			"Quality: "+sanitizeOutput(preferences.Quality.Label()),
+			"Video container: "+sanitizeOutput(strings.ToUpper(string(preferences.VideoContainer))),
+			"Audio format: "+sanitizeOutput(string(preferences.AudioFormat)),
+			"Destination: "+sanitizeOutput(preferences.Destination),
+			"Speed limit: "+sanitizeOutput(speedLimit),
+			"Manual subtitles: "+enabledLabel(preferences.WriteSubtitles),
+			"Automatic captions: "+enabledLabel(preferences.WriteAutomaticCaptions),
+			"Thumbnail: "+enabledLabel(preferences.SaveThumbnail),
+			"Embed metadata: "+enabledLabel(preferences.EmbedMetadata),
+		)
+	} else {
+		lines = append(lines, "Defaults are unavailable.")
+	}
+	lines = append(lines,
+		"",
+		subtitleStyle.Render("Edit defaults: mediafetch config set KEY VALUE"),
+		subtitleStyle.Render("Show config: mediafetch config"),
+		subtitleStyle.Render("Reset defaults: mediafetch config reset --yes"),
+		"",
+		mutedStyle.Render("Enter / Esc return to welcome"),
+	)
 	return m.page(lines...)
 }
 

@@ -32,7 +32,7 @@ func TestDefaultPreferencesAndDynamicOptions(t *testing.T) {
 	if options, want := QualityOptions(metadata), []Quality{{BestAvailable: true}, {Height: 1080}, {Height: 720}}; !reflect.DeepEqual(options, want) {
 		t.Errorf("QualityOptions = %#v, want %#v", options, want)
 	}
-	if options, want := QualityOptionsFor(metadata, ContainerMP4), []Quality{{BestAvailable: true}, {Height: 720}}; !reflect.DeepEqual(options, want) {
+	if options, want := QualityOptionsFor(metadata, ContainerMP4), []Quality{{BestAvailable: true}, {BestAvailable: true, MaxHeight: 1080}, {Height: 720}}; !reflect.DeepEqual(options, want) {
 		t.Errorf("MP4-compatible QualityOptions = %#v, want %#v", options, want)
 	}
 	if options, want := AvailableDownloadTypes(metadata), []DownloadType{DownloadVideoWithAudio, DownloadAudioOnly}; !reflect.DeepEqual(options, want) {

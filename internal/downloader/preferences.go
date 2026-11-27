@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -37,10 +38,14 @@ const (
 type Quality struct {
 	BestAvailable bool
 	Height        int
+	MaxHeight     int
 }
 
 func (q Quality) Label() string {
 	if q.BestAvailable {
+		if q.MaxHeight > 0 {
+			return fmt.Sprintf("Best available up to %dp", q.MaxHeight)
+		}
 		return "Best available"
 	}
 	if q.Height > 0 {
@@ -116,6 +121,9 @@ func QualityOptionsFor(metadata Metadata, container VideoContainer) []Quality {
 	var options []Quality
 	if _, err := selectVideoSource(metadata, Quality{BestAvailable: true}, container); err == nil {
 		options = append(options, Quality{BestAvailable: true})
+	}
+	if _, err := selectVideoSource(metadata, Quality{BestAvailable: true, MaxHeight: 1080}, container); err == nil {
+		options = append(options, Quality{BestAvailable: true, MaxHeight: 1080})
 	}
 	for _, height := range metadata.VideoResolutions() {
 		quality := Quality{Height: height}
@@ -227,6 +235,9 @@ func ValidateRateLimit(value string) error {
 		if character < '0' || character > '9' {
 			return fmt.Errorf("speed limit must be a positive integer with an optional K, M, G, or T suffix")
 		}
+	}
+	if _, err := strconv.ParseUint(digits, 10, 64); err != nil {
+		return fmt.Errorf("speed limit is too large")
 	}
 	return nil
 }

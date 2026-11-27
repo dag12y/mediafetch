@@ -90,14 +90,14 @@ func TestDefaultsAndDownloaderConversion(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("default config invalid: %v", err)
 	}
-	if cfg.QualityMode != QualityBest || cfg.QualityHeight != 0 {
-		t.Fatalf("default quality should mean best/max, got %#v", cfg)
+	if cfg.QualityMode != QualityAtMost || cfg.QualityHeight != 1080 {
+		t.Fatalf("default quality should be capped at 1080p, got %#v", cfg)
 	}
 	prefs, err := cfg.DownloaderPreferences()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !prefs.Quality.BestAvailable || prefs.Quality.Height != 0 {
+	if !prefs.Quality.BestAvailable || prefs.Quality.MaxHeight != 1080 {
 		t.Fatalf("best mode did not convert to best-available preference: %#v", prefs.Quality)
 	}
 	cfg.QualityMode, cfg.QualityHeight = QualityExact, 1080
@@ -173,8 +173,9 @@ func TestConfigValidationAndReset(t *testing.T) {
 		edit func(*Config)
 	}{
 		{"unknown quality mode", func(c *Config) { c.QualityMode = "maximum" }},
-		{"best with height", func(c *Config) { c.QualityHeight = 720 }},
-		{"exact without height", func(c *Config) { c.QualityMode = QualityExact }},
+		{"best with height", func(c *Config) { c.QualityMode = QualityBest; c.QualityHeight = 720 }},
+		{"exact without height", func(c *Config) { c.QualityMode = QualityExact; c.QualityHeight = 0 }},
+		{"at-most without height", func(c *Config) { c.QualityMode = QualityAtMost; c.QualityHeight = 0 }},
 		{"unsupported container", func(c *Config) { c.VideoContainer = "avi" }},
 		{"empty destination", func(c *Config) { c.Destination = " \t" }},
 		{"invalid subtitle language", func(c *Config) { c.SubtitleLanguage = "../secret" }},
@@ -204,11 +205,11 @@ func TestConfigValidationAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reset.QualityMode != QualityBest {
+	if reset.QualityMode != QualityAtMost || reset.QualityHeight != 1080 {
 		t.Fatalf("reset quality mode = %q", reset.QualityMode)
 	}
 	loaded, err := LoadFrom(path)
-	if err != nil || loaded.QualityMode != QualityBest {
+	if err != nil || loaded.QualityMode != QualityAtMost || loaded.QualityHeight != 1080 {
 		t.Fatalf("loaded after reset = %#v, %v", loaded, err)
 	}
 	if err := SaveTo(path, Config{}); err == nil {

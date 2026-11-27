@@ -389,6 +389,7 @@ func TestRenderedScreensSanitizeUntrustedMetadataPathsAndErrors(t *testing.T) {
 		planError bool
 	}{
 		{name: "welcome", screen: welcomeScreen},
+		{name: "settings", screen: settingsScreen},
 		{name: "url input", screen: urlInputScreen},
 		{name: "inspecting", screen: fetchingScreen},
 		{name: "metadata", screen: resultsScreen},
@@ -414,6 +415,68 @@ func TestRenderedScreensSanitizeUntrustedMetadataPathsAndErrors(t *testing.T) {
 				t.Fatalf("untrusted text reached terminal view:\n%q", view)
 			}
 		})
+	}
+}
+
+func TestCompletionActionsOpenFileAndDestinationOnlyOnSelection(t *testing.T) {
+	model := newDownloadModel(nil)
+	model.screen = downloadCompleteScreen
+	model.downloadResult = &downloader.DownloadResult{OutputPath: "/media/Downloaded Clip.mp4"}
+	var openedFile, openedFolder string
+	model.SetDesktopActions(func(path string) error {
+		openedFile = path
+		return nil
+	}, func(path string) error {
+		openedFolder = path
+		return nil
+	}, nil, false)
+	view := model.View().Content
+	for _, action := range []string{"Open downloaded file", "Open destination folder"} {
+		if !strings.Contains(view, action) {
+			t.Errorf("completion view missing %q:\n%s", action, view)
+		}
+	}
+
+	model.selected = 1
+	model, cmd := pressKey(t, model, tea.KeyEnter)
+	if openedFile != "" || cmd == nil {
+		t.Fatal("opening file was not deferred to an explicit asynchronous action")
+	}
+	message := runTestCommand(t, cmd)
+	model, _ = updateModel(t, model, receiveMessage(t, message))
+	if openedFile != "/media/Downloaded Clip.mp4" || !strings.Contains(model.desktopMessage, "Opened") {
+		t.Fatalf("file action path/message = %q/%q", openedFile, model.desktopMessage)
+	}
+
+	model.selected = 2
+	model, cmd = pressKey(t, model, tea.KeyEnter)
+	message = runTestCommand(t, cmd)
+	model, _ = updateModel(t, model, receiveMessage(t, message))
+	if openedFolder != "/media" || !strings.Contains(model.desktopMessage, "Opened") {
+		t.Fatalf("folder action path/message = %q/%q", openedFolder, model.desktopMessage)
+	}
+}
+
+func TestNotificationsRunOnlyWhenEnabled(t *testing.T) {
+	model := newDownloadModel(nil)
+	called := false
+	model.SetDesktopActions(nil, nil, func(title, message string) error {
+		called = title == "Download complete" && message == "Example media"
+		return nil
+	}, true)
+	cmd := model.notificationAction("Download complete")
+	if cmd == nil {
+		t.Fatal("enabled notification did not create an action")
+	}
+	result := runTestCommand(t, cmd)
+	model, _ = updateModel(t, model, receiveMessage(t, result))
+	if !called || model.desktopMessage != "Desktop notification sent." {
+		t.Fatalf("notification state = called %t message %q", called, model.desktopMessage)
+	}
+
+	model.notifications = false
+	if cmd := model.notificationAction("Download complete"); cmd != nil {
+		t.Fatal("disabled notifications created an action")
 	}
 }
 

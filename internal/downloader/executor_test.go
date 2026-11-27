@@ -163,6 +163,33 @@ func TestYTDLPExecutorRejectsMutatedPlans(t *testing.T) {
 	}
 }
 
+func TestYTDLPExecutorRequiresFFmpegForPostprocessing(t *testing.T) {
+	metadata := Metadata{
+		OriginalURL: "https://media.example/audio",
+		Formats: []Format{{
+			ID: "audio", Extension: "m4a", VideoCodec: "none", AudioCodec: "aac",
+		}},
+	}
+	preferences := Preferences{
+		Type: DownloadAudioOnly, AudioFormat: AudioMP3, Destination: t.TempDir(),
+	}
+	plan, err := BuildPlan(metadata, preferences)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &YTDLPExecutor{lookupExecutable: func(name string) (string, error) {
+		if name == "yt-dlp" {
+			return "/unused/yt-dlp", nil
+		}
+		return "", errors.New("not found")
+	}}
+	_, err = executor.Execute(context.Background(), plan, nil)
+	var executionErr *ExecutionError
+	if !errors.As(err, &executionErr) || !strings.Contains(err.Error(), "FFmpeg is required") {
+		t.Fatalf("Execute error = %v, want actionable FFmpeg requirement", err)
+	}
+}
+
 func TestYTDLPExecutorBoundsFailureDiagnostics(t *testing.T) {
 	executor := newFakeYTDLPExecutor(t, `
 import sys
@@ -276,10 +303,14 @@ func newFakeYTDLPExecutor(t *testing.T, body string) *YTDLPExecutor {
 		t.Fatal(err)
 	}
 	return &YTDLPExecutor{lookupExecutable: func(name string) (string, error) {
-		if name != "yt-dlp" {
+		switch name {
+		case "yt-dlp":
+			return scriptPath, nil
+		case "ffmpeg":
+			return "/fake/ffmpeg", nil
+		default:
 			return "", errors.New("unexpected executable")
 		}
-		return scriptPath, nil
 	}}
 }
 

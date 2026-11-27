@@ -204,7 +204,9 @@ func ValidatePreferences(metadata Metadata, preferences Preferences) error {
 		if !validVideoContainer(preferences.VideoContainer) {
 			return fmt.Errorf("unsupported video container %q", preferences.VideoContainer)
 		}
-		if preferences.Quality.BestAvailable == (preferences.Quality.Height > 0) {
+		if preferences.Quality.BestAvailable == (preferences.Quality.Height > 0) ||
+			preferences.Quality.MaxHeight < 0 || preferences.Quality.MaxHeight > 16384 ||
+			(preferences.Quality.MaxHeight > 0 && !preferences.Quality.BestAvailable) {
 			return errors.New("select Best available or one specific resolution")
 		}
 		if !preferences.Quality.BestAvailable {
@@ -313,6 +315,9 @@ func selectVideoSource(metadata Metadata, quality Quality, container VideoContai
 		if !quality.BestAvailable {
 			return sourceSelection{}, fmt.Errorf("no %s-compatible video and audio formats are available at %dp; choose another resolution or container", container, quality.Height)
 		}
+		if quality.MaxHeight > 0 {
+			return sourceSelection{}, fmt.Errorf("no compatible video-and-audio format is available at or below %dp", quality.MaxHeight)
+		}
 		return sourceSelection{}, errors.New("no compatible video-and-audio format combination is available")
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -372,7 +377,7 @@ func appendSubtitleArguments(plan *ExecutionPlan, metadata Metadata, preferences
 }
 
 func matchesQuality(height int, quality Quality) bool {
-	return quality.BestAvailable || height == quality.Height
+	return quality.BestAvailable && (quality.MaxHeight <= 0 || height <= quality.MaxHeight) || height == quality.Height
 }
 
 func hasCompatibleQualityAtOrBelow(metadata Metadata, container VideoContainer, maxHeight int) bool {

@@ -23,12 +23,13 @@ const (
 type QualityMode string
 
 const (
-	QualityBest  QualityMode = "best"
-	QualityExact QualityMode = "exact"
+	QualityBest   QualityMode = "best"
+	QualityAtMost QualityMode = "at-most"
+	QualityExact  QualityMode = "exact"
 )
 
 // Config contains persistent preferences. QualityExact means the selected
-// height is requested exactly; QualityBest means best/max available.
+// height is exact, or a ceiling when QualityAtMost is selected.
 type Config struct {
 	Version                int                       `toml:"version" json:"version"`
 	DownloadType           downloader.DownloadType   `toml:"download_type" json:"download_type"`
@@ -54,7 +55,8 @@ func Defaults() (Config, error) {
 	return Config{
 		Version:        configVersion,
 		DownloadType:   downloader.DownloadVideoWithAudio,
-		QualityMode:    QualityBest,
+		QualityMode:    QualityAtMost,
+		QualityHeight:  1080,
 		VideoContainer: downloader.ContainerMP4,
 		AudioFormat:    downloader.AudioMP3,
 		Destination:    destination,
@@ -73,6 +75,10 @@ func (c Config) Validate() error {
 	case QualityBest:
 		if c.QualityHeight != 0 {
 			return errors.New("best quality must not specify a quality height")
+		}
+	case QualityAtMost:
+		if c.QualityHeight <= 0 || c.QualityHeight > 16384 {
+			return errors.New("maximum quality height must be between 1 and 16384")
 		}
 	case QualityExact:
 		if c.QualityHeight <= 0 || c.QualityHeight > 16384 {
@@ -124,7 +130,9 @@ func (c Config) DownloaderPreferences() (downloader.Preferences, error) {
 		return downloader.Preferences{}, err
 	}
 	quality := downloader.Quality{BestAvailable: c.QualityMode == QualityBest}
-	if c.QualityMode == QualityExact {
+	if c.QualityMode == QualityAtMost {
+		quality = downloader.Quality{BestAvailable: true, MaxHeight: c.QualityHeight}
+	} else if c.QualityMode == QualityExact {
 		quality.Height = c.QualityHeight
 	}
 	return downloader.Preferences{
@@ -171,7 +179,10 @@ func FromDownloaderPreferences(p downloader.Preferences) (Config, error) {
 		EmbedMetadata:          p.EmbedMetadata,
 		SpeedLimit:             p.RateLimit,
 	}
-	if p.Quality.BestAvailable {
+	if p.Quality.BestAvailable && p.Quality.MaxHeight > 0 {
+		c.QualityMode = QualityAtMost
+		c.QualityHeight = p.Quality.MaxHeight
+	} else if p.Quality.BestAvailable {
 		c.QualityMode = QualityBest
 	} else {
 		c.QualityMode = QualityExact

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,11 @@ type downloadEvent struct {
 	progress *downloader.ProgressEvent
 	result   *downloader.DownloadResult
 	err      error
+}
+
+type desktopActionMsg struct {
+	message string
+	err     error
 }
 
 type downloadEventQueue struct {
@@ -79,6 +85,7 @@ func (m Model) startDownload() (Model, tea.Cmd) {
 	m.downloadError = ""
 	m.downloadCancelled = false
 	m.quitAfterCleanup = false
+	m.desktopMessage = ""
 	m.reviewNotice = ""
 	m.screen = downloadScreen
 	m.selected = 0
@@ -150,6 +157,7 @@ func (m Model) updateDownloadEvent(msg downloadEventMsg) (tea.Model, tea.Cmd) {
 		m.cancelDownload = nil
 	}
 	cancelled := m.downloadPhase == downloader.PhaseCancelling || m.downloadPhase == downloader.PhaseCancelled
+	var notification tea.Cmd
 	if msg.event.err != nil {
 		if errors.Is(msg.event.err, context.Canceled) && cancelled {
 			m.downloadCancelled = true
@@ -157,15 +165,25 @@ func (m Model) updateDownloadEvent(msg downloadEventMsg) (tea.Model, tea.Cmd) {
 			m.downloadError = sanitizeOutput(msg.event.err.Error())
 			m.screen = downloadErrorScreen
 			m.selected = 0
+			notification = m.notificationAction("Download failed")
 		}
 	} else if msg.event.result != nil {
 		result := *msg.event.result
 		m.downloadResult = &result
 		m.downloadPhase = downloader.PhaseCompleted
 		m.downloadProgress.Phase = downloader.PhaseCompleted
+		if m.recordDownload != nil && m.metadata != nil && m.plan != nil {
+			if err := m.recordDownload(*m.metadata, *m.plan, result); err != nil {
+				m.desktopMessage = "Download succeeded, but history could not be updated: " + sanitizeOutput(err.Error())
+			}
+		}
+		notification = m.notificationAction("Download complete")
 	}
 
 	if m.quitAfterCleanup {
+		if notification != nil {
+			return m, tea.Batch(notification, tea.Quit)
+		}
 		return m, tea.Quit
 	}
 	if m.downloadCancelled {
@@ -178,7 +196,7 @@ func (m Model) updateDownloadEvent(msg downloadEventMsg) (tea.Model, tea.Cmd) {
 		m.screen = downloadCompleteScreen
 		m.selected = 0
 	}
-	return m, nil
+	return m, notification
 }
 
 func runDownloadEventWait(events *downloadEventQueue, operationID uint64) tea.Cmd {
@@ -225,19 +243,24 @@ func (m Model) updateDownloadCompleteKey(key string) (tea.Model, tea.Cmd) {
 		m.screen = reviewScreen
 		m.selected = 0
 	case "up":
-		m.selected = (m.selected + 3) % 4
+		m.selected = (m.selected + 5) % 6
 	case "down":
-		m.selected = (m.selected + 1) % 4
+		m.selected = (m.selected + 1) % 6
 	case "enter":
 		switch m.selected {
 		case 0:
-			return m.startDownload()
+			m, _ = m.returnToWelcome()
+			return m.beginURLInput(true)
 		case 1:
-			return m.openPreferences()
+			return m.openDownloadedFile()
 		case 2:
+			return m.openDownloadFolder()
+		case 3:
+			return m.openPreferences()
+		case 4:
 			m.screen = resultsScreen
 			m.selected = 0
-		case 3:
+		case 5:
 			return m.returnToWelcome()
 		}
 	}
@@ -403,17 +426,60 @@ func (m Model) downloadCompleteView() string {
 	}
 	if m.downloadResult != nil {
 		result := m.downloadResult
+		format := "Unknown"
+		if m.plan != nil && m.plan.ExpectedOutputFormat != "" {
+			format = strings.ToUpper(m.plan.ExpectedOutputFormat)
+		}
 		lines = append(lines,
 			"Output: "+sanitizeOutput(result.OutputPath),
+			"Format: "+sanitizeOutput(format),
 			"Size: "+downloadSizeLabel(*result),
 			"Completed: "+downloadFinishedAt(*result),
 			"Elapsed: "+downloadElapsed(*result),
 		)
 	}
+	if m.desktopMessage != "" {
+		lines = append(lines, "", selectedStyle.Render(sanitizeOutput(m.desktopMessage)))
+	}
 	lines = append(lines, "", sectionStyle.Render("Actions"))
-	lines = append(lines, m.menu([]string{"Download again", "Edit preferences", "Return to metadata", "Return to welcome"})...)
+	lines = append(lines, m.menu([]string{"Download another", "Open downloaded file", "Open destination folder", "Edit preferences", "Return to metadata", "Return to welcome"})...)
 	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc review"))
 	return m.page(lines...)
+}
+
+func (m Model) openDownloadedFile() (tea.Model, tea.Cmd) {
+	if m.downloadResult == nil || m.openFile == nil {
+		m.desktopMessage = "Open-file action is unavailable on this system."
+		return m, nil
+	}
+	path := m.downloadResult.OutputPath
+	return m, runDesktopAction(func() error { return m.openFile(path) }, "Opened downloaded file.")
+}
+
+func (m Model) openDownloadFolder() (tea.Model, tea.Cmd) {
+	if m.downloadResult == nil || m.openFolder == nil {
+		m.desktopMessage = "Open-folder action is unavailable on this system."
+		return m, nil
+	}
+	path := filepath.Dir(m.downloadResult.OutputPath)
+	return m, runDesktopAction(func() error { return m.openFolder(path) }, "Opened destination folder.")
+}
+
+func runDesktopAction(action func() error, success string) tea.Cmd {
+	return func() tea.Msg {
+		return desktopActionMsg{message: success, err: action()}
+	}
+}
+
+func (m Model) notificationAction(title string) tea.Cmd {
+	if !m.notifications || m.notify == nil {
+		return nil
+	}
+	message := "MediaFetch download finished."
+	if m.metadata != nil {
+		message = sanitizeOutput(titleOrFallback(m.metadata.Title))
+	}
+	return runDesktopAction(func() error { return m.notify(title, message) }, "Desktop notification sent.")
 }
 
 func (m Model) downloadErrorView() string {
@@ -421,9 +487,11 @@ func (m Model) downloadErrorView() string {
 		m.header("Download failed"),
 		"",
 		errorStyle.Render(sanitizeOutput(m.downloadError)),
-		"",
-		sectionStyle.Render("Actions"),
 	}
+	if m.desktopMessage != "" {
+		lines = append(lines, "", selectedStyle.Render(sanitizeOutput(m.desktopMessage)))
+	}
+	lines = append(lines, "", sectionStyle.Render("Actions"))
 	lines = append(lines, m.menu([]string{"Retry download", "Edit preferences", "Return to metadata", "Return to welcome"})...)
 	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc review"))
 	return m.page(lines...)

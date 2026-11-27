@@ -1,52 +1,79 @@
 # MediaFetch
 
-MediaFetch is an early-development terminal application that inspects media links with yt-dlp and builds a reviewable download plan.
+MediaFetch is a lightweight terminal application for inspecting media URLs and downloading video or audio through yt-dlp. It provides an interactive workflow so users do not need to memorize yt-dlp arguments.
 
 ## Status
 
-**M2 only.** MediaFetch accepts one HTTP or HTTPS URL supported by yt-dlp, displays inspected media information, and lets you choose download preferences and review the generated yt-dlp command. Confirming the plan does not execute it. M3 download execution and progress, M4 configuration and expanded CLI, and M5 release integrations are not available.
+The local v0.1.0 completion work implements the M0–M5 core workflow. The default source build identifies as `0.1.0-dev`; release builds embed their requested version. There are no hosted binaries or published releases.
 
 ## Requirements
 
 - Go 1.27.3 or newer to build from source
 - yt-dlp
-- FFmpeg (includes `ffprobe`)
+- FFmpeg, including `ffprobe`
 
-MediaFetch detects these tools on `PATH`; it does not install system packages.
+MediaFetch detects required tools on `PATH` and reports installation guidance; it does not install system packages. Linux is the supported target for this initial version.
 
-## Build and local installation
+## Install
 
-Build and install for the current machine:
+Build and install locally without root privileges:
 
 ```sh
 make build
 make install
 ```
 
-`make install` copies the binary to `~/.local/bin/mediafetch` by default and does not require root privileges. Set `PREFIX` to change the install prefix; `DESTDIR` is also supported for staged installs. To remove the installed binary:
+By default, binaries are installed under `~/.local/bin` and the desktop entry under `~/.local/share/applications`. Set `PREFIX` to change the prefix; `DESTDIR` is available for staged installs. Remove them with `make uninstall`.
+
+The optional clipboard terminal launcher is installed as `mediafetch-omarchy`. See [Omarchy and Linux desktop integration](integrations/omarchy/README.md) before adding any optional desktop shortcut.
+
+## Usage
 
 ```sh
-make uninstall
+mediafetch                                      # Open the interactive interface
+mediafetch 'https://example.com/media'          # Open with the URL prefilled
+mediafetch --clipboard                          # Prefill from the desktop clipboard
+mediafetch inspect 'https://example.com/media'   # Print media information
+mediafetch download 'https://example.com/media' --quality 720 --format mp4
+mediafetch download 'https://example.com/media' --audio --format mp3
+mediafetch doctor                               # Check required and optional tools
+mediafetch config show
+mediafetch history
 ```
 
-These are local build/install targets, not published release downloads. Versioned Linux amd64 and arm64 binaries and SHA-256 checksums can be built locally with `make release-linux VERSION=0.1.0`; output is written to ignored `dist/`. No published archive or checksum is available from this checkout.
+The interactive flow supports URL inspection, dynamic quality and subtitle choices, preference review, download progress, cancellation, and completion actions. Downloads avoid overwriting existing files. CLI downloads use the same validated plan and execution service. Use `mediafetch --help` for all command options.
+
+Configuration is stored locally using the XDG configuration directory. For example, `mediafetch config set quality at-most:1080` sets the default quality ceiling; `mediafetch config set destination '~/Videos'` changes the destination. `mediafetch config reset --yes` resets preferences. Download history is local and can be cleared with `mediafetch history clear --yes`.
+
+Clipboard access is explicit and optional. The application tries `wl-paste`, `xclip`, then `xsel` only when a clipboard action is requested. Optional notifications and file/folder opening use desktop utilities when available.
 
 ## Development
 
 ```sh
-make build   # create bin/mediafetch
-make run     # launch from source
-make test    # run tests
-make check   # run tests and go vet
-make fmt     # format Go files
-make vet     # run go vet
-make clean   # remove build output
+make build                         # Build bin/mediafetch and bin/mediafetch-omarchy
+make run                           # Launch the interface from source
+make test                          # Run unit tests
+make fmt
+make vet
+make check                         # Format check, vet, tests, race tests, and build
+make release-linux VERSION=0.1.0   # Build local Linux archives and SHA-256 checksums
+make clean
 ```
 
-## Usage
+The local HTTP/FFmpeg integration test is opt-in and uses a generated synthetic fixture:
 
-Run `mediafetch` (or `make run`) to open the terminal interface. Select **Start download**, enter a URL, and press Enter to inspect it. From the inspected media, choose available download preferences and review the generated command. Confirmation remains an M3 placeholder: no media is downloaded. Use the arrow keys, Enter, Escape, and Ctrl+C to navigate or quit. The only command-line options currently available are `-h`/`--help` and `--version`; there are no download subcommands or configuration-file support.
+```sh
+MEDIAFETCH_LOCAL_INTEGRATION=1 go test ./internal/downloader -run '^TestLocalHTTPDownloadAndAudioPostprocessing$'
+```
 
-## Packaging status
+No test requires external media URLs. The release target only creates local artifacts in `dist/`; it does not publish them.
 
-This checkout has no configured Git remote and no version tags, so it does not establish a canonical source URL, published source archive, or source checksum. An Arch PKGBUILD is intentionally not provided until those facts can be verified; see [Arch packaging notes](packaging/arch/README.md).
+## Limitations
+
+- Playlist browsing and batch downloads are unsupported; only one media item is handled at a time.
+- Browser cookies and authentication are not supported.
+- Media availability and formats depend on yt-dlp and the selected provider.
+- No Arch package or hosted release is provided. Release archives must be built locally.
+- Omarchy/Hyprland configuration is never edited automatically.
+
+See [the roadmap](docs/roadmap.md), [the changelog](CHANGELOG.md), and the [v0.1.0 completion report](docs/reports/v0.1.0-completion.md).

@@ -5,13 +5,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 
 	"github.com/dag12y/mediafetch/platform"
 )
 
 func main() {
 	if err := launch(); err != nil {
-		fmt.Fprintf(os.Stderr, "mediafetch-omarchy: %v\n", err)
+		fmt.Fprintf(os.Stderr, "mediafetch-omarchy: %s\n", strconv.QuoteToASCII(err.Error()))
 		os.Exit(1)
 	}
 }

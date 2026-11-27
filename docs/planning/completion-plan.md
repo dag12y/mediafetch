@@ -4,7 +4,7 @@
 
 - [x] Verify the clean M2 branch and run baseline tests, vet, and build.
 - [x] Keep `safety/m2-before-completion`, fast-forward M2 to `main`, and create `integration/v0.1.0-completion`.
-- [ ] Keep all implementation local; no remote publication.
+- [x] Keep all implementation local; no remote publication.
 
 ## Shared contracts
 
@@ -32,9 +32,10 @@
 - Packaging/docs: Makefile, CI, package metadata, and README/release documents.
 - Lead integration: shared contracts, cross-cutting changes, review, branch integration, security decisions, and final verification.
 
-## Current risks
+## Verification outcome
 
-- Provider-specific yt-dlp progress/postprocessing behavior needs validation against the installed version.
-- Cancellation must terminate yt-dlp and FFmpeg children without deleting resumable partial files.
-- Real external-provider tests may be blocked by network/provider restrictions; local HTTP media tests remain mandatory.
-- Release readiness depends on actual process cleanup, final-file detection, and noninteractive CLI tests, not only mocked progress.
+- The integrated implementation passes formatting, vet, unit/race tests, builds, local HTTP video/audio integration, staged install/uninstall, CLI configuration checks, release checksum verification, and a pseudo-terminal workflow.
+- A final independent security review reported no vulnerabilities.
+- No public external-provider URL was inspected; provider-specific behavior remains dependent on yt-dlp.
+- Playlist browsing, browser authentication, Arch package publishing, and hosted releases remain deferred.
+- All work and release artifacts remain local; no remote is configured.

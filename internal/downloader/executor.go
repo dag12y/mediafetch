@@ -88,11 +88,6 @@ func (e *YTDLPExecutor) Execute(ctx context.Context, plan ExecutionPlan, report 
 		emit(PhaseCancelled, err.Error())
 		return DownloadResult{}, &ExecutionError{Phase: PhaseCancelled, Err: err}
 	}
-	if err := os.MkdirAll(plan.Destination, 0o755); err != nil {
-		emit(PhaseFailed, err.Error())
-		return DownloadResult{}, &ExecutionError{Phase: PhaseFailed, Err: fmt.Errorf("create destination: %w", err)}
-	}
-
 	executable := e.lookupExecutable
 	if executable == nil {
 		executable = exec.LookPath
@@ -101,6 +96,16 @@ func (e *YTDLPExecutor) Execute(ctx context.Context, plan ExecutionPlan, report 
 	if err != nil {
 		emit(PhaseFailed, err.Error())
 		return DownloadResult{}, &ExecutionError{Phase: PhaseFailed, Err: fmt.Errorf("find yt-dlp: %w", err)}
+	}
+	if plan.RequiresRemux || plan.RequiresExtraction || plan.RequiresTranscoding {
+		if _, err := executable("ffmpeg"); err != nil {
+			emit(PhaseFailed, err.Error())
+			return DownloadResult{}, &ExecutionError{Phase: PhaseFailed, Err: errors.New("FFmpeg is required for the selected muxing or audio conversion; install FFmpeg and try again")}
+		}
+	}
+	if err := os.MkdirAll(plan.Destination, 0o755); err != nil {
+		emit(PhaseFailed, err.Error())
+		return DownloadResult{}, &ExecutionError{Phase: PhaseFailed, Err: fmt.Errorf("create destination: %w", err)}
 	}
 	executionArgs := append([]string(nil), args...)
 	separator := len(executionArgs) - 2

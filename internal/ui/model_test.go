@@ -58,6 +58,75 @@ func TestNewModelWithURLOpensPrefilledURLInput(t *testing.T) {
 	}
 }
 
+func TestSettingsScreenShowsDefaultsAndReturnsHome(t *testing.T) {
+	model := newTestModel()
+	model.SetDefaultPreferences(downloader.Preferences{
+		Type: downloader.DownloadVideoWithAudio, Quality: downloader.Quality{BestAvailable: true, MaxHeight: 1080},
+		VideoContainer: downloader.ContainerMP4, AudioFormat: downloader.AudioMP3,
+		Destination: "/home/test/Media", EmbedMetadata: true,
+	})
+	model.selected = 2
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != settingsScreen {
+		t.Fatalf("screen = %v, want settings", model.screen)
+	}
+	view := model.View().Content
+	for _, want := range []string{"Settings", "Best available up to 1080p", "/home/test/Media", "mediafetch config set"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("settings view missing %q:\n%s", want, view)
+		}
+	}
+	model, _ = pressKey(t, model, tea.KeyEscape)
+	if model.screen != welcomeScreen {
+		t.Fatalf("screen after Escape = %v, want welcome", model.screen)
+	}
+}
+
+func TestWelcomeClipboardActionPrefillsURLWithoutAutoSubmitting(t *testing.T) {
+	model := newTestModel()
+	model.SetClipboardFetcher(func() (string, error) {
+		return "https://media.example/clipboard", nil
+	})
+	model.selected = 1
+	model, cmd := pressKey(t, model, tea.KeyEnter)
+	if model.screen != welcomeScreen || cmd == nil {
+		t.Fatal("clipboard action blocked or navigated before completing")
+	}
+	message := runTestCommand(t, cmd)
+	model, _ = updateModel(t, model, receiveMessage(t, message))
+	if model.screen != urlInputScreen || model.input.Value() != "https://media.example/clipboard" {
+		t.Fatalf("clipboard result state = screen %v URL %q", model.screen, model.input.Value())
+	}
+}
+
+func TestInspectionUsesConfiguredAtMostQualityDefault(t *testing.T) {
+	model := newTestModel()
+	model.screen = fetchingScreen
+	model.requestID = 9
+	model.SetDefaultPreferences(downloader.Preferences{
+		Type:           downloader.DownloadVideoWithAudio,
+		Quality:        downloader.Quality{BestAvailable: true, MaxHeight: 1080},
+		VideoContainer: downloader.ContainerMP4,
+		Destination:    "/tmp/media",
+	})
+	metadata := downloader.Metadata{
+		Title:       "Example",
+		OriginalURL: "https://media.example/watch",
+		Formats: []downloader.Format{
+			{ID: "video-720", Extension: "mp4", Height: 720, VideoCodec: "avc1", AudioCodec: "none"},
+			{ID: "video-1440", Extension: "mp4", Height: 1440, VideoCodec: "avc1", AudioCodec: "none"},
+			{ID: "audio", Extension: "m4a", VideoCodec: "none", AudioCodec: "aac"},
+		},
+	}
+	model, _ = updateModel(t, model, metadataResultMsg{requestID: 9, metadata: metadata})
+	if !model.preferences.Quality.BestAvailable || model.preferences.Quality.MaxHeight != 1080 {
+		t.Fatalf("configured quality default = %#v", model.preferences.Quality)
+	}
+	if !containsQuality(model.qualityOptions, model.preferences.Quality) {
+		t.Fatalf("configured quality default is absent from options: %#v", model.qualityOptions)
+	}
+}
+
 func TestInspectionFlowAndResultsActions(t *testing.T) {
 	model := newTestModel()
 	model.inspector = fakeInspector{}
