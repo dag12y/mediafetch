@@ -4,7 +4,7 @@ MediaFetch is a lightweight terminal application for inspecting media URLs and d
 
 ## Status
 
-The local v0.1.0 completion work implements the M0–M5 core workflow. The default source build identifies as `0.1.0-dev`; release builds embed their requested version. There are no hosted binaries or published releases.
+MediaFetch v0.1.0 implements the M0–M5 core workflow and provides Linux amd64 and arm64 release archives. The default source build identifies as `0.1.0-dev`; release builds embed their requested version.
 
 ## Requirements
 
@@ -14,9 +14,26 @@ The local v0.1.0 completion work implements the M0–M5 core workflow. The defau
 
 MediaFetch detects required tools on `PATH` and reports installation guidance; it does not install system packages. Linux is the supported target for this initial version.
 
-## Install
+## Install a release
 
-Build and install locally without root privileges:
+Choose `amd64` or `arm64` for `ARCH`, then download, verify, extract, and install the v0.1.0 binaries:
+
+```sh
+ARCH=amd64 # or arm64
+BASE_URL=https://github.com/dag12y/mediafetch/releases/download/v0.1.0
+curl -fLO "$BASE_URL/mediafetch-0.1.0-linux-$ARCH.tar.gz"
+curl -fLO "$BASE_URL/mediafetch-0.1.0-SHA256SUMS"
+grep "mediafetch-0.1.0-linux-$ARCH.tar.gz$" mediafetch-0.1.0-SHA256SUMS | sha256sum --check -
+tar -xzf "mediafetch-0.1.0-linux-$ARCH.tar.gz"
+install -Dm755 "mediafetch-0.1.0-linux-$ARCH" "$HOME/.local/bin/mediafetch"
+install -Dm755 "mediafetch-omarchy-0.1.0-linux-$ARCH" "$HOME/.local/bin/mediafetch-omarchy"
+```
+
+Ensure `~/.local/bin` is on `PATH`. The `mediafetch-omarchy` launcher is optional.
+
+## Build and install from source
+
+Build and install locally without root privileges (requires Go):
 
 ```sh
 make build
@@ -81,7 +98,7 @@ No test requires external media URLs. The release target only creates local arti
 - Playlist browsing and batch downloads are unsupported; only one media item is handled at a time.
 - Browser cookies and authentication are not supported.
 - Media availability and formats depend on yt-dlp and the selected provider.
-- No Arch package or hosted release is provided. Release archives must be built locally.
+- No Arch package is provided.
 - Omarchy/Hyprland configuration is never edited automatically.
 
 See [the roadmap](docs/roadmap.md), [the changelog](CHANGELOG.md), and the [v0.1.0 completion report](docs/reports/v0.1.0-completion.md).
