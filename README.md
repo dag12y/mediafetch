@@ -43,6 +43,14 @@ mediafetch history
 
 The interactive flow supports URL inspection, dynamic quality and subtitle choices, preference review, download progress, cancellation, and completion actions. Downloads avoid overwriting existing files. CLI downloads use the same validated plan and execution service. Use `mediafetch --help` for all command options.
 
+## Screenshots
+
+These are captures of the actual terminal UI populated with synthetic demo metadata:
+
+![MediaFetch welcome screen](docs/images/welcome.png)
+
+![MediaFetch media details screen](docs/images/metadata-results.png)
+
 Configuration is stored locally using the XDG configuration directory. For example, `mediafetch config set quality at-most:1080` sets the default quality ceiling; `mediafetch config set destination '~/Videos'` changes the destination. `mediafetch config reset --yes` resets preferences. Download history is local and can be cleared with `mediafetch history clear --yes`.
 
 Clipboard access is explicit and optional. The application tries `wl-paste`, `xclip`, then `xsel` only when a clipboard action is requested. Optional notifications and file/folder opening use desktop utilities when available.
