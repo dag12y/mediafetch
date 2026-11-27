@@ -104,6 +104,21 @@ func TestInspectionFlowAndResultsActions(t *testing.T) {
 	}
 }
 
+func TestPastedURLIsInsertedAndSubmitted(t *testing.T) {
+	model := newTestModel()
+	model.inspector = fakeInspector{}
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	model, _ = updateModel(t, model, tea.PasteMsg{Content: "  https://media.example/watch?id=pasted  \n"})
+	if strings.TrimSpace(model.input.Value()) != "https://media.example/watch?id=pasted" {
+		t.Fatalf("pasted input = %q", model.input.Value())
+	}
+
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != fetchingScreen || model.targetURL != "https://media.example/watch?id=pasted" {
+		t.Fatalf("pasted URL submit state = screen %v URL %q", model.screen, model.targetURL)
+	}
+}
+
 func TestRecoverableErrorCanEditOrRetry(t *testing.T) {
 	model := newTestModel()
 	model.targetURL = "https://media.example/watch"

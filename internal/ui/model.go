@@ -126,6 +126,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.updateKey(msg)
 	default:
+		if m.screen == urlInputScreen {
+			return m.updateInputMessage(msg)
+		}
 		return m, nil
 	}
 }
@@ -184,6 +187,10 @@ func (m Model) updateInputKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.C
 		return m.beginInspection(m.input.Value())
 	}
 
+	return m.updateInputMessage(msg)
+}
+
+func (m Model) updateInputMessage(msg tea.Msg) (Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	if m.urlError != "" {
