@@ -1,0 +1,247 @@
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/dag12y/mediafetch/internal/config"
+)
+
+const (
+	DefaultMaxEntries = 100
+	maxHistorySize    = 4 << 20
+)
+
+var storeMu sync.Mutex
+
+type Entry struct {
+	DownloadedAt time.Time `json:"downloaded_at"`
+	Title        string    `json:"title,omitempty"`
+	MediaID      string    `json:"media_id,omitempty"`
+	Extractor    string    `json:"extractor,omitempty"`
+	URL          string    `json:"url,omitempty"`
+	OutputPath   string    `json:"output_path,omitempty"`
+}
+
+type Store struct {
+	Path       string
+	MaxEntries int
+}
+
+func DefaultStore() (Store, error) {
+	path, err := config.HistoryPath()
+	if err != nil {
+		return Store{}, err
+	}
+	return Store{Path: path, MaxEntries: DefaultMaxEntries}, nil
+}
+
+func NewStore(path string, maxEntries int) Store {
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxEntries
+	}
+	return Store{Path: path, MaxEntries: maxEntries}
+}
+
+func (s Store) Add(entry Entry) error {
+	if s.Path == "" {
+		return errors.New("history path cannot be empty")
+	}
+	if entry.DownloadedAt.IsZero() {
+		entry.DownloadedAt = time.Now().UTC()
+	}
+	entry.URL = RedactURL(entry.URL)
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
+	entries, err := s.read()
+	if err != nil {
+		return err
+	}
+	entries = append(entries, entry)
+	max := s.maxEntries()
+	if len(entries) > max {
+		entries = append([]Entry(nil), entries[len(entries)-max:]...)
+	}
+	return s.write(entries)
+}
+
+// List returns newest entries first. A zero limit returns all saved entries.
+func (s Store) List(limit int) ([]Entry, error) {
+	if s.Path == "" {
+		return nil, errors.New("history path cannot be empty")
+	}
+	if limit < 0 {
+		return nil, errors.New("history list limit cannot be negative")
+	}
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	entries, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		entries[i].URL = RedactURL(entries[i].URL)
+	}
+	for left, right := 0, len(entries)-1; left < right; left, right = left+1, right-1 {
+		entries[left], entries[right] = entries[right], entries[left]
+	}
+	if limit > 0 && len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
+}
+
+func (s Store) Clear() error {
+	if s.Path == "" {
+		return errors.New("history path cannot be empty")
+	}
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	if err := os.Remove(s.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear history %q: %w", s.Path, err)
+	}
+	return nil
+}
+
+func (s Store) maxEntries() int {
+	if s.MaxEntries <= 0 {
+		return DefaultMaxEntries
+	}
+	return s.MaxEntries
+}
+
+func (s Store) read() ([]Entry, error) {
+	data, err := os.ReadFile(s.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read history %q: %w", s.Path, err)
+	}
+	if len(data) > maxHistorySize {
+		return nil, fmt.Errorf("history %q exceeds the %d-byte limit", s.Path, maxHistorySize)
+	}
+	var entries []Entry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, fmt.Errorf("parse history %q: %w", s.Path, err)
+	}
+	if entries == nil {
+		entries = []Entry{}
+	}
+	if len(entries) > s.maxEntries() {
+		entries = append([]Entry(nil), entries[len(entries)-s.maxEntries():]...)
+	}
+	return entries, nil
+}
+
+func (s Store) write(entries []Entry) error {
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode history: %w", err)
+	}
+	if len(data) > maxHistorySize {
+		return fmt.Errorf("encoded history exceeds the %d-byte limit", maxHistorySize)
+	}
+	return atomicWrite(s.Path, data)
+}
+
+func atomicWrite(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create history directory %q: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary history file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("set history file permissions: %w", err)
+	}
+	if _, err := io.Copy(tmp, bytes.NewReader(data)); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write history file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sync history file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close history file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace history file %q: %w", path, err)
+	}
+	if dirFile, err := os.Open(dir); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
+	}
+	return nil
+}
+
+// RedactURL removes URL credentials and replaces sensitive query values while
+// leaving normal media identifiers such as v, id, and video_id untouched.
+func RedactURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted invalid URL]"
+	}
+	if parsed.User != nil {
+		parsed.User = nil
+	}
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		parsed.RawQuery = ""
+	} else {
+		for key, values := range query {
+			if sensitiveQueryKey(key) {
+				for i := range values {
+					values[i] = "[REDACTED]"
+				}
+				query[key] = values
+			}
+		}
+		parsed.RawQuery = query.Encode()
+	}
+	return parsed.String()
+}
+
+func sensitiveQueryKey(key string) bool {
+	var normalized strings.Builder
+	for _, r := range strings.ToLower(key) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			normalized.WriteRune(r)
+		}
+	}
+	value := normalized.String()
+	switch value {
+	case "v", "id", "videoid", "mediaid", "itemid", "list":
+		return false
+	}
+	for _, marker := range []string{
+		"token", "secret", "signature", "credential", "password", "passwd",
+		"auth", "apikey", "accesskey", "cookie", "session", "jwt", "policy",
+		"oauth", "expires",
+	} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return value == "key"
+}
