@@ -217,6 +217,10 @@ func (m Model) updateDestinationKey(msg tea.KeyPressMsg, key string) (tea.Model,
 }
 
 func (m Model) updateDestinationMessage(msg tea.Msg) (Model, tea.Cmd) {
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		paste.Content = sanitizeOutput(paste.Content)
+		msg = paste
+	}
 	var cmd tea.Cmd
 	m.destinationInput, cmd = m.destinationInput.Update(msg)
 	if m.destinationError != "" {
@@ -394,7 +398,7 @@ func (m Model) reviewView() string {
 			fmt.Sprintf("Output: %s", sanitizeOutput(strings.ToUpper(m.plan.ExpectedOutputFormat))),
 			fmt.Sprintf("Source download size: %s", m.plan.EstimatedDownloadSize.Label()),
 			fmt.Sprintf("Destination: %s", sanitizeOutput(m.plan.Destination)),
-			"Additional options: "+m.enabledOptions(),
+			"Additional options: "+sanitizeOutput(m.enabledOptions()),
 		)
 		if m.plan.RequiresTranscoding {
 			lines = append(lines, errorStyle.Render("Audio conversion required; final output size is unknown."))

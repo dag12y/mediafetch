@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,8 +96,11 @@ func TestDownloadStartsOnlyAfterConfirmationAndShowsProgress(t *testing.T) {
 	}
 	progress := downloader.ProgressEvent{
 		Phase:               downloader.PhaseDownloading,
+		Stream:              downloader.StreamVideo,
+		FormatID:            "137",
 		DownloadedBytes:     512,
 		TotalBytes:          int64Pointer(1024),
+		TotalIsEstimate:     true,
 		Percent:             floatPointer(50),
 		SpeedBytesPerSecond: floatPointer(256),
 		ETA:                 durationPointer(2 * time.Second),
@@ -105,6 +109,11 @@ func TestDownloadStartsOnlyAfterConfirmationAndShowsProgress(t *testing.T) {
 	model, cmd = updateModel(t, model, receiveMessage(t, next))
 	if !strings.Contains(model.View().Content, "50.0%") || !strings.Contains(model.View().Content, "Downloading") {
 		t.Fatalf("download view omitted progress:\n%s", model.View().Content)
+	}
+	for _, want := range []string{"Stream: video", "Format: 137", "~1.0 KiB (estimated)", "Quality:", "Output format:", "Destination:", "Progress: [#####"} {
+		if !strings.Contains(model.View().Content, want) {
+			t.Errorf("download view missing %q:\n%s", want, model.View().Content)
+		}
 	}
 
 	next = runTestCommand(t, cmd)
@@ -157,6 +166,44 @@ func TestStaleDownloadEventsAreIgnored(t *testing.T) {
 	})
 	if model.downloadPhase != downloader.PhaseDownloading {
 		t.Fatal("event arriving after completion changed download state")
+	}
+}
+
+func TestDownloadEventQueuePreservesConcurrentTerminalResult(t *testing.T) {
+	queue := newDownloadEventQueue()
+	const reporters = 24
+	start := make(chan struct{})
+	var wait sync.WaitGroup
+	wait.Add(reporters + 1)
+	for i := 0; i < reporters; i++ {
+		go func(i int) {
+			defer wait.Done()
+			<-start
+			progress := downloader.ProgressEvent{Phase: downloader.PhaseDownloading, DownloadedBytes: int64(i)}
+			queue.publish(downloadEvent{progress: &progress}, false)
+		}(i)
+	}
+	go func() {
+		defer wait.Done()
+		<-start
+		result := downloader.DownloadResult{OutputPath: "/final/output"}
+		queue.publish(downloadEvent{result: &result}, true)
+	}()
+	close(start)
+	wait.Wait()
+
+	select {
+	case event := <-queue.events:
+		if event.result == nil || event.result.OutputPath != "/final/output" {
+			t.Fatalf("terminal result was replaced by progress: %#v", event)
+		}
+	default:
+		t.Fatal("terminal result was not queued")
+	}
+	late := downloader.ProgressEvent{Phase: downloader.PhasePostprocessing}
+	queue.publish(downloadEvent{progress: &late}, false)
+	if len(queue.events) != 0 {
+		t.Fatal("late progress was queued after the terminal event")
 	}
 }
 
@@ -287,6 +334,9 @@ func TestDownloadLayoutAndUntrustedOutputAreSanitized(t *testing.T) {
 	if !strings.Contains(view, "A very long media") || !strings.Contains(view, "title that wraps") || !strings.Contains(view, "Postprocessing") {
 		t.Fatalf("narrow view omitted title or postprocessing state:\n%s", view)
 	}
+	if !strings.Contains(view, "Progress: [") || !strings.Contains(view, "Indeterminate") {
+		t.Fatalf("narrow view omitted the indeterminate progress indicator:\n%s", view)
+	}
 
 	model.screen = downloadCompleteScreen
 	model.downloadActive = false
@@ -294,6 +344,76 @@ func TestDownloadLayoutAndUntrustedOutputAreSanitized(t *testing.T) {
 	view = model.View().Content
 	if strings.Contains(view, "\x1b[2J") {
 		t.Fatalf("unsafe output path was rendered:\n%q", view)
+	}
+}
+
+func TestRenderedScreensSanitizeUntrustedMetadataPathsAndErrors(t *testing.T) {
+	const unsafe = "\x1b]0;unsafe-sentinel\a visible"
+	model := newDownloadModel(nil)
+	model.version = unsafe
+	model.dependencies = []downloader.Dependency{{Name: unsafe, Version: unsafe, Message: unsafe}}
+	model.screen = urlInputScreen
+	model, _ = updateModel(t, model, tea.PasteMsg{Content: unsafe})
+	model.input.SetValue("")
+	model.screen = destinationEditScreen
+	model, _ = updateModel(t, model, tea.PasteMsg{Content: unsafe})
+	model.urlError = unsafe
+	model.fetchError = unsafe
+	model.notice = unsafe
+	model.destinationError = unsafe
+	model.planError = unsafe
+	model.reviewNotice = unsafe
+	model.downloadError = unsafe
+	model.preferences.SubtitleLanguage = unsafe
+	model.preferences.WriteSubtitles = true
+	model.metadata.Title = unsafe
+	model.metadata.Uploader = unsafe
+	model.metadata.Extractor = unsafe
+	model.metadata.ID = unsafe
+	model.plan.SelectedQuality = unsafe
+	model.plan.ExpectedOutputFormat = unsafe
+	model.plan.Destination = unsafe
+	model.plan.Warnings = []string{unsafe}
+	model.plan.Preview = unsafe
+	model.downloadProgress = downloader.ProgressEvent{
+		Phase:    downloader.PhaseDownloading,
+		Stream:   downloader.StreamKind(unsafe),
+		FormatID: unsafe,
+		Message:  unsafe,
+	}
+	model.downloadResult = &downloader.DownloadResult{OutputPath: unsafe}
+
+	screens := []struct {
+		name      string
+		screen    screen
+		planError bool
+	}{
+		{name: "welcome", screen: welcomeScreen},
+		{name: "url input", screen: urlInputScreen},
+		{name: "inspecting", screen: fetchingScreen},
+		{name: "metadata", screen: resultsScreen},
+		{name: "inspection error", screen: errorScreen},
+		{name: "preferences", screen: preferencesScreen},
+		{name: "destination editor", screen: destinationEditScreen},
+		{name: "review", screen: reviewScreen},
+		{name: "review plan", screen: reviewScreen, planError: true},
+		{name: "download", screen: downloadScreen},
+		{name: "cancel confirmation", screen: cancelConfirmationScreen},
+		{name: "completion", screen: downloadCompleteScreen},
+		{name: "download error", screen: downloadErrorScreen},
+	}
+	for _, test := range screens {
+		t.Run(test.name, func(t *testing.T) {
+			model.screen = test.screen
+			model.planError = ""
+			if test.planError {
+				model.planError = unsafe
+			}
+			view := model.View().Content
+			if strings.Contains(view, "unsafe-sentinel") || strings.Contains(view, "\x1b]0;") {
+				t.Fatalf("untrusted text reached terminal view:\n%q", view)
+			}
+		})
 	}
 }
 

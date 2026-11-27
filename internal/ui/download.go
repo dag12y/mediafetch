@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +20,36 @@ type downloadEvent struct {
 	progress *downloader.ProgressEvent
 	result   *downloader.DownloadResult
 	err      error
+}
+
+type downloadEventQueue struct {
+	mu       sync.Mutex
+	events   chan downloadEvent
+	terminal bool
+}
+
+func newDownloadEventQueue() *downloadEventQueue {
+	return &downloadEventQueue{events: make(chan downloadEvent, 1)}
+}
+
+func (q *downloadEventQueue) publish(event downloadEvent, terminal bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.terminal {
+		return
+	}
+	if terminal {
+		q.terminal = true
+	}
+	select {
+	case q.events <- event:
+	default:
+		select {
+		case <-q.events:
+		default:
+		}
+		q.events <- event
+	}
 }
 
 func (m Model) startDownload() (Model, tea.Cmd) {
@@ -37,7 +68,7 @@ func (m Model) startDownload() (Model, tea.Cmd) {
 
 	m.downloadOperationID++
 	operationID := m.downloadOperationID
-	events := make(chan downloadEvent, 1)
+	events := newDownloadEventQueue()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.downloadEvents = events
 	m.cancelDownload = cancel
@@ -64,33 +95,17 @@ func cloneExecutionPlan(plan downloader.ExecutionPlan) downloader.ExecutionPlan 
 	return plan
 }
 
-func runDownload(ctx context.Context, executor downloader.Executor, plan downloader.ExecutionPlan, operationID uint64, events chan downloadEvent) tea.Cmd {
+func runDownload(ctx context.Context, executor downloader.Executor, plan downloader.ExecutionPlan, operationID uint64, events *downloadEventQueue) tea.Cmd {
 	return func() tea.Msg {
 		go func() {
 			report := func(progress downloader.ProgressEvent) {
 				copy := cloneProgress(progress)
-				publishDownloadEvent(events, downloadEvent{progress: &copy})
+				events.publish(downloadEvent{progress: &copy}, false)
 			}
 			result, err := executor.Execute(ctx, plan, report)
-			publishDownloadEvent(events, downloadEvent{result: &result, err: err})
+			events.publish(downloadEvent{result: &result, err: err}, true)
 		}()
-		return downloadEventMsg{operationID: operationID, event: <-events}
-	}
-}
-
-func publishDownloadEvent(events chan downloadEvent, event downloadEvent) {
-	select {
-	case events <- event:
-		return
-	default:
-	}
-	select {
-	case <-events:
-	default:
-	}
-	select {
-	case events <- event:
-	default:
+		return downloadEventMsg{operationID: operationID, event: <-events.events}
 	}
 }
 
@@ -166,9 +181,9 @@ func (m Model) updateDownloadEvent(msg downloadEventMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func runDownloadEventWait(events chan downloadEvent, operationID uint64) tea.Cmd {
+func runDownloadEventWait(events *downloadEventQueue, operationID uint64) tea.Cmd {
 	return func() tea.Msg {
-		return downloadEventMsg{operationID: operationID, event: <-events}
+		return downloadEventMsg{operationID: operationID, event: <-events.events}
 	}
 }
 
@@ -262,9 +277,15 @@ func (m Model) downloadView() string {
 	lines := []string{
 		m.header(downloadPhaseTitle(phase)),
 		sectionStyle.Render(sanitizeOutput(titleOrFallback(metadataTitle(m.metadata)))),
-		"",
-		m.downloadProgressSummary(),
 	}
+	if m.plan != nil {
+		lines = append(lines,
+			"Quality: "+sanitizeOutput(m.plan.SelectedQuality),
+			"Output format: "+sanitizeOutput(strings.ToUpper(m.plan.ExpectedOutputFormat)),
+			"Destination: "+sanitizeOutput(m.plan.Destination),
+		)
+	}
+	lines = append(lines, "", m.downloadProgressSummary(), m.downloadProgressIndicator())
 	if message := sanitizeOutput(m.downloadProgress.Message); message != "" {
 		lines = append(lines, "", normalStyle.Render(message))
 	}
@@ -280,40 +301,87 @@ func (m Model) downloadView() string {
 
 func (m Model) downloadProgressSummary() string {
 	event := m.downloadProgress
+	parts := make([]string, 0, 5)
 	switch event.Phase {
 	case downloader.PhasePostprocessing:
-		return selectedStyle.Render("Postprocessing…")
+		parts = append(parts, "Postprocessing…")
 	case downloader.PhaseCancelling:
-		return selectedStyle.Render("Cancelling…")
+		parts = append(parts, "Cancelling…")
 	case downloader.PhasePreparing:
-		return selectedStyle.Render("Preparing download…")
+		parts = append(parts, "Preparing download…")
+	case downloader.PhaseDownloading:
+		if event.Percent != nil && !math.IsNaN(*event.Percent) && !math.IsInf(*event.Percent, 0) {
+			percent := math.Max(0, math.Min(100, *event.Percent))
+			parts = append(parts, fmt.Sprintf("%.1f%%", percent))
+		}
+		if event.TotalBytes != nil && *event.TotalBytes >= 0 {
+			total := formatBytes(*event.TotalBytes)
+			if event.TotalIsEstimate {
+				total = "~" + total + " (estimated)"
+			}
+			parts = append(parts, fmt.Sprintf("%s / %s", formatBytes(event.DownloadedBytes), total))
+		} else if event.DownloadedBytes >= 0 {
+			parts = append(parts, formatBytes(event.DownloadedBytes)+" downloaded")
+		}
+		if event.SpeedBytesPerSecond != nil && *event.SpeedBytesPerSecond >= 0 &&
+			!math.IsNaN(*event.SpeedBytesPerSecond) && !math.IsInf(*event.SpeedBytesPerSecond, 0) &&
+			*event.SpeedBytesPerSecond <= math.MaxInt64 {
+			parts = append(parts, formatBytes(int64(*event.SpeedBytesPerSecond))+"/s")
+		}
+		if event.ETA != nil && *event.ETA >= 0 {
+			parts = append(parts, "ETA "+event.ETA.Round(time.Second).String())
+		}
+	default:
+		parts = append(parts, downloadPhaseTitle(event.Phase)+"…")
 	}
-	if event.Phase != downloader.PhaseDownloading {
-		return selectedStyle.Render(downloadPhaseTitle(event.Phase) + "…")
+	if event.Stream != "" && event.Stream != downloader.StreamUnknown {
+		parts = append(parts, "Stream: "+sanitizeOutput(string(event.Stream)))
 	}
-
-	parts := []string{}
-	if event.Percent != nil && !math.IsNaN(*event.Percent) && !math.IsInf(*event.Percent, 0) {
-		percent := math.Max(0, math.Min(100, *event.Percent))
-		parts = append(parts, fmt.Sprintf("%.1f%%", percent))
-	}
-	if event.TotalBytes != nil && *event.TotalBytes >= 0 {
-		parts = append(parts, fmt.Sprintf("%s / %s", formatBytes(event.DownloadedBytes), formatBytes(*event.TotalBytes)))
-	} else if event.DownloadedBytes >= 0 {
-		parts = append(parts, formatBytes(event.DownloadedBytes)+" downloaded")
-	}
-	if event.SpeedBytesPerSecond != nil && *event.SpeedBytesPerSecond >= 0 &&
-		!math.IsNaN(*event.SpeedBytesPerSecond) && !math.IsInf(*event.SpeedBytesPerSecond, 0) &&
-		*event.SpeedBytesPerSecond <= math.MaxInt64 {
-		parts = append(parts, formatBytes(int64(*event.SpeedBytesPerSecond))+"/s")
-	}
-	if event.ETA != nil && *event.ETA >= 0 {
-		parts = append(parts, "ETA "+event.ETA.Round(time.Second).String())
-	}
-	if len(parts) == 0 {
-		return selectedStyle.Render("Downloading…")
+	if event.FormatID != "" {
+		parts = append(parts, "Format: "+sanitizeOutput(event.FormatID))
 	}
 	return selectedStyle.Render(strings.Join(parts, "  •  "))
+}
+
+func (m Model) downloadProgressIndicator() string {
+	width := m.width - 14
+	if width < 3 {
+		width = 3
+	}
+	if width > 24 {
+		width = 24
+	}
+	if percent, ok := m.downloadPercent(); ok {
+		filled := int(math.Round(percent * float64(width) / 100))
+		if filled > width {
+			filled = width
+		}
+		return normalStyle.Render("Progress: [" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]")
+	}
+
+	markerWidth := 3
+	if markerWidth > width {
+		markerWidth = width
+	}
+	travel := width - markerWidth + 1
+	position := 0
+	if travel > 1 && m.downloadProgress.DownloadedBytes > 0 {
+		position = int((m.downloadProgress.DownloadedBytes / 1024) % int64(travel))
+	}
+	bar := strings.Repeat(".", position) + strings.Repeat("#", markerWidth) +
+		strings.Repeat(".", width-position-markerWidth)
+	return normalStyle.Render("Progress: [" + bar + "] Indeterminate")
+}
+
+func (m Model) downloadPercent() (float64, bool) {
+	event := m.downloadProgress
+	if event.Percent != nil && !math.IsNaN(*event.Percent) && !math.IsInf(*event.Percent, 0) {
+		return math.Max(0, math.Min(100, *event.Percent)), true
+	}
+	if event.TotalBytes != nil && *event.TotalBytes > 0 && event.DownloadedBytes >= 0 {
+		return math.Max(0, math.Min(100, float64(event.DownloadedBytes)*100/float64(*event.TotalBytes))), true
+	}
+	return 0, false
 }
 
 func (m Model) cancelConfirmationView() string {

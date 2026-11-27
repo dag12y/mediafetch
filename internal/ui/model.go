@@ -95,7 +95,7 @@ type Model struct {
 	requestID           uint64
 	cancelFetch         context.CancelFunc
 	downloadOperationID uint64
-	downloadEvents      chan downloadEvent
+	downloadEvents      *downloadEventQueue
 	cancelDownload      context.CancelFunc
 	downloadActive      bool
 	downloadPhase       downloader.DownloadPhase
@@ -267,6 +267,10 @@ func (m Model) updateInputKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.C
 }
 
 func (m Model) updateInputMessage(msg tea.Msg) (Model, tea.Cmd) {
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		paste.Content = sanitizeOutput(paste.Content)
+		msg = paste
+	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	if m.urlError != "" {
@@ -665,10 +669,11 @@ func (m Model) compact() bool {
 }
 
 func valueOrUnknown(value string) string {
+	value = sanitizeOutput(value)
 	if strings.TrimSpace(value) == "" {
 		return "Unknown"
 	}
-	return sanitizeOutput(value)
+	return value
 }
 
 func trackSummary(tracks map[string][]downloader.Subtitle) string {
@@ -688,8 +693,9 @@ func trackSummary(tracks map[string][]downloader.Subtitle) string {
 }
 
 func titleOrFallback(title string) string {
+	title = sanitizeOutput(title)
 	if strings.TrimSpace(title) == "" {
 		return "Untitled media"
 	}
-	return sanitizeOutput(title)
+	return title
 }
