@@ -48,6 +48,16 @@ func TestWelcomeAndURLInputNavigation(t *testing.T) {
 	}
 }
 
+func TestNewModelWithURLOpensPrefilledURLInput(t *testing.T) {
+	model := NewModelWithURL("test", nil, "https://media.example/watch")
+	if model.screen != urlInputScreen {
+		t.Fatalf("screen = %v, want URL input", model.screen)
+	}
+	if got := model.input.Value(); got != "https://media.example/watch" {
+		t.Fatalf("initial URL = %q", got)
+	}
+}
+
 func TestInspectionFlowAndResultsActions(t *testing.T) {
 	model := newTestModel()
 	model.inspector = fakeInspector{}

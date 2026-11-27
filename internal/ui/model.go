@@ -152,6 +152,16 @@ func (m *Model) SetExecutor(executor downloader.Executor) {
 	m.executor = executor
 }
 
+// NewModelWithURL opens directly to the URL field with an initial value.
+func NewModelWithURL(version string, dependencies []downloader.Dependency, initialURL string) Model {
+	model := NewModel(version, dependencies)
+	model.screen = urlInputScreen
+	model.input.SetValue(initialURL)
+	model.input.CursorEnd()
+	model.input.Focus()
+	return model
+}
+
 func (m Model) Init() tea.Cmd {
 	return nil
 }
