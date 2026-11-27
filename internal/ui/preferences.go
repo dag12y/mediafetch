@@ -31,7 +31,7 @@ func (m Model) openPreferences() (Model, tea.Cmd) {
 	if !m.preferencesReady {
 		preferences, err := downloader.DefaultPreferences(*m.metadata)
 		if err != nil {
-			m.fetchError = fmt.Sprintf("Could not initialize download preferences: %v", err)
+			m.fetchError = sanitizeOutput(fmt.Sprintf("Could not initialize download preferences: %v", err))
 			m.screen = errorScreen
 			return m, nil
 		}
@@ -204,7 +204,7 @@ func (m Model) updateDestinationKey(msg tea.KeyPressMsg, key string) (tea.Model,
 	case "enter":
 		destination, err := downloader.ResolveDestination(m.destinationInput.Value())
 		if err != nil {
-			m.destinationError = err.Error()
+			m.destinationError = sanitizeOutput(err.Error())
 			return m, nil
 		}
 		m.preferences.Destination = destination
@@ -217,6 +217,10 @@ func (m Model) updateDestinationKey(msg tea.KeyPressMsg, key string) (tea.Model,
 }
 
 func (m Model) updateDestinationMessage(msg tea.Msg) (Model, tea.Cmd) {
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		paste.Content = sanitizeOutput(paste.Content)
+		msg = paste
+	}
 	var cmd tea.Cmd
 	m.destinationInput, cmd = m.destinationInput.Update(msg)
 	if m.destinationError != "" {
@@ -234,7 +238,7 @@ func (m Model) openReview() (Model, tea.Cmd) {
 	} else {
 		plan, err := downloader.BuildPlan(*m.metadata, m.preferences)
 		if err != nil {
-			m.planError = err.Error()
+			m.planError = sanitizeOutput(err.Error())
 		} else {
 			m.plan = &plan
 		}
@@ -260,7 +264,7 @@ func (m Model) updateReviewKey(key string) (tea.Model, tea.Cmd) {
 			if m.plan == nil {
 				m.reviewNotice = "Resolve the plan issue before continuing."
 			} else {
-				m.reviewNotice = "M3 will execute this plan. No download was started."
+				return m.startDownload()
 			}
 		case 1:
 			m.screen = preferencesScreen
@@ -289,7 +293,7 @@ func (m Model) preferencesView() string {
 			sectionStyle.Render(titleOrFallback(m.metadata.Title)),
 			fmt.Sprintf("Preference %d/%d", m.selected+1, len(rows)),
 			selectedStyle.Render("> "+row),
-			mutuallyExclusiveNotice(m.notice),
+			mutuallyExclusiveNotice(sanitizeOutput(m.notice)),
 			mutedStyle.Render("↑/↓ choose  •  ←/→ change  •  Enter edit  •  Esc metadata"),
 		)
 	}
@@ -315,7 +319,7 @@ func (m Model) preferencesView() string {
 		lines = append(lines, m.preferenceRow(i, rows[i]))
 	}
 	if m.notice != "" {
-		lines = append(lines, "", errorStyle.Render(m.notice))
+		lines = append(lines, "", errorStyle.Render(sanitizeOutput(m.notice)))
 	}
 	lines = append(lines, "", mutedStyle.Render("↑/↓ choose  •  ←/→ change  •  Enter edit  •  Esc metadata"))
 	return m.page(lines...)
@@ -357,6 +361,7 @@ func (m Model) preferenceRows() []string {
 }
 
 func (m Model) preferenceRow(index int, text string) string {
+	text = sanitizeOutput(text)
 	if index == m.selected {
 		return selectedStyle.Render("> " + text)
 	}
@@ -371,10 +376,10 @@ func (m Model) destinationView() string {
 		m.header("Destination directory"),
 		subtitleStyle.Render("Use an absolute path or a path beginning with ~."),
 		"",
-		m.destinationInput.View(),
+		sanitizedInputView(m.destinationInput),
 	}
 	if m.destinationError != "" {
-		lines = append(lines, errorStyle.Render(m.destinationError))
+		lines = append(lines, errorStyle.Render(sanitizeOutput(m.destinationError)))
 	}
 	lines = append(lines, "", mutedStyle.Render("Enter save  •  Esc cancel  •  Ctrl+C quit"))
 	return m.page(lines...)
@@ -386,14 +391,14 @@ func (m Model) reviewView() string {
 		lines = append(lines, sectionStyle.Render("Title"), normalStyle.Render(titleOrFallback(m.metadata.Title)))
 	}
 	if m.planError != "" {
-		lines = append(lines, "", errorStyle.Render(m.planError))
+		lines = append(lines, "", errorStyle.Render(sanitizeOutput(m.planError)))
 	} else if m.plan != nil {
 		lines = append(lines,
-			fmt.Sprintf("Quality: %s", m.plan.SelectedQuality),
-			fmt.Sprintf("Output: %s", strings.ToUpper(m.plan.ExpectedOutputFormat)),
+			fmt.Sprintf("Quality: %s", sanitizeOutput(m.plan.SelectedQuality)),
+			fmt.Sprintf("Output: %s", sanitizeOutput(strings.ToUpper(m.plan.ExpectedOutputFormat))),
 			fmt.Sprintf("Source download size: %s", m.plan.EstimatedDownloadSize.Label()),
-			fmt.Sprintf("Destination: %s", m.plan.Destination),
-			"Additional options: "+m.enabledOptions(),
+			fmt.Sprintf("Destination: %s", sanitizeOutput(m.plan.Destination)),
+			"Additional options: "+sanitizeOutput(m.enabledOptions()),
 		)
 		if m.plan.RequiresTranscoding {
 			lines = append(lines, errorStyle.Render("Audio conversion required; final output size is unknown."))
@@ -403,13 +408,13 @@ func (m Model) reviewView() string {
 		if len(m.plan.Warnings) > 0 {
 			lines = append(lines, "", sectionStyle.Render("Warnings"))
 			for _, warning := range m.plan.Warnings {
-				lines = append(lines, "• "+warning)
+				lines = append(lines, "• "+sanitizeOutput(warning))
 			}
 		}
-		lines = append(lines, "", sectionStyle.Render("Command preview"), normalStyle.Render(m.plan.Preview))
+		lines = append(lines, "", sectionStyle.Render("Command preview"), normalStyle.Render(sanitizeOutput(m.plan.Preview)))
 	}
 	if m.reviewNotice != "" {
-		lines = append(lines, "", selectedStyle.Render(m.reviewNotice))
+		lines = append(lines, "", selectedStyle.Render(sanitizeOutput(m.reviewNotice)))
 	}
 	lines = append(lines, "", sectionStyle.Render("Actions"))
 	lines = append(lines, m.menu([]string{"Confirm download", "Edit preferences", "Return to metadata", "Cancel and return to welcome"})...)

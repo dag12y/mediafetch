@@ -19,6 +19,10 @@ const (
 	welcomeScreen screen = iota
 	urlInputScreen
 	fetchingScreen
+	downloadScreen
+	cancelConfirmationScreen
+	downloadCompleteScreen
+	downloadErrorScreen
 	resultsScreen
 	errorScreen
 	preferencesScreen
@@ -34,6 +38,11 @@ type metadataResultMsg struct {
 	requestID uint64
 	metadata  downloader.Metadata
 	err       error
+}
+
+type downloadEventMsg struct {
+	operationID uint64
+	event       downloadEvent
 }
 
 var (
@@ -61,32 +70,47 @@ type Model struct {
 	version          string
 	dependencies     []downloader.Dependency
 	inspector        metadataInspector
+	executor         downloader.Executor
 	input            textinput.Model
 	spinner          spinner.Model
 	destinationInput textinput.Model
 
-	screen           screen
-	selected         int
-	width            int
-	height           int
-	urlError         string
-	fetchError       string
-	notice           string
-	targetURL        string
-	metadata         *downloader.Metadata
-	preferences      downloader.Preferences
-	preferencesReady bool
-	qualityOptions   []downloader.Quality
-	subtitleOptions  []downloader.SubtitleLanguage
-	plan             *downloader.ExecutionPlan
-	planError        string
-	reviewNotice     string
-	destinationError string
-	requestID        uint64
-	cancelFetch      context.CancelFunc
+	screen              screen
+	selected            int
+	width               int
+	height              int
+	urlError            string
+	fetchError          string
+	notice              string
+	targetURL           string
+	metadata            *downloader.Metadata
+	preferences         downloader.Preferences
+	preferencesReady    bool
+	qualityOptions      []downloader.Quality
+	subtitleOptions     []downloader.SubtitleLanguage
+	plan                *downloader.ExecutionPlan
+	planError           string
+	reviewNotice        string
+	destinationError    string
+	requestID           uint64
+	cancelFetch         context.CancelFunc
+	downloadOperationID uint64
+	downloadEvents      *downloadEventQueue
+	cancelDownload      context.CancelFunc
+	downloadActive      bool
+	downloadPhase       downloader.DownloadPhase
+	downloadProgress    downloader.ProgressEvent
+	downloadResult      *downloader.DownloadResult
+	downloadError       string
+	downloadCancelled   bool
+	quitAfterCleanup    bool
 }
 
 func NewModel(version string, dependencies []downloader.Dependency) Model {
+	return NewModelWithExecutor(version, dependencies, nil)
+}
+
+func NewModelWithExecutor(version string, dependencies []downloader.Dependency, executor downloader.Executor) Model {
 	input := textinput.New()
 	input.Prompt = "URL  "
 	input.Placeholder = "https://example.com/media"
@@ -115,12 +139,17 @@ func NewModel(version string, dependencies []downloader.Dependency) Model {
 		version:          version,
 		dependencies:     dependencies,
 		inspector:        downloader.NewInspector(0),
+		executor:         executor,
 		input:            input,
 		destinationInput: destinationInput,
 		spinner:          loading,
 		width:            80,
 		height:           24,
 	}
+}
+
+func (m *Model) SetExecutor(executor downloader.Executor) {
+	m.executor = executor
 }
 
 func (m Model) Init() tea.Cmd {
@@ -136,6 +165,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case metadataResultMsg:
 		return m.updateMetadataResult(msg)
+	case downloadEventMsg:
+		return m.updateDownloadEvent(msg)
 	case spinner.TickMsg:
 		if m.screen == fetchingScreen {
 			var cmd tea.Cmd
@@ -159,6 +190,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" {
+		if m.downloadActive {
+			m.quitAfterCleanup = true
+			m = m.requestDownloadCancellation()
+			return m, nil
+		}
 		m.cancelInspection()
 		return m, tea.Quit
 	}
@@ -175,6 +211,17 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.urlError = ""
 			return m, m.input.Focus()
 		}
+	case downloadScreen:
+		if key == "esc" && m.downloadActive && m.downloadPhase != downloader.PhaseCancelling {
+			m.screen = cancelConfirmationScreen
+			m.selected = 0
+		}
+	case cancelConfirmationScreen:
+		return m.updateCancelConfirmationKey(key)
+	case downloadCompleteScreen:
+		return m.updateDownloadCompleteKey(key)
+	case downloadErrorScreen:
+		return m.updateDownloadErrorKey(key)
 	case resultsScreen:
 		return m.updateResultsKey(key)
 	case errorScreen:
@@ -220,6 +267,10 @@ func (m Model) updateInputKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.C
 }
 
 func (m Model) updateInputMessage(msg tea.Msg) (Model, tea.Cmd) {
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		paste.Content = sanitizeOutput(paste.Content)
+		msg = paste
+	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	if m.urlError != "" {
@@ -336,7 +387,7 @@ func (m Model) updateMetadataResult(msg metadataResultMsg) (tea.Model, tea.Cmd) 
 	}
 	m.cancelFetch = nil
 	if msg.err != nil {
-		m.fetchError = msg.err.Error()
+		m.fetchError = sanitizeOutput(msg.err.Error())
 		m.screen = errorScreen
 		m.selected = 0
 		return m, nil
@@ -344,7 +395,7 @@ func (m Model) updateMetadataResult(msg metadataResultMsg) (tea.Model, tea.Cmd) 
 	m.metadata = &msg.metadata
 	preferences, err := downloader.DefaultPreferences(msg.metadata)
 	if err != nil {
-		m.fetchError = fmt.Sprintf("Could not initialize download preferences: %v", err)
+		m.fetchError = sanitizeOutput(fmt.Sprintf("Could not initialize download preferences: %v", err))
 		m.screen = errorScreen
 		m.selected = 0
 		return m, nil
@@ -410,6 +461,14 @@ func (m Model) View() tea.View {
 		content = m.urlInputView()
 	case fetchingScreen:
 		content = m.fetchingView()
+	case downloadScreen:
+		content = m.downloadView()
+	case cancelConfirmationScreen:
+		content = m.cancelConfirmationView()
+	case downloadCompleteScreen:
+		content = m.downloadCompleteView()
+	case downloadErrorScreen:
+		content = m.downloadErrorView()
 	case resultsScreen:
 		content = m.resultsView()
 	case errorScreen:
@@ -432,10 +491,11 @@ func (m Model) welcomeView() string {
 		sectionStyle.Render("Dependencies"),
 	}
 	for _, dependency := range m.dependencies {
+		name := sanitizeOutput(dependency.Name)
 		if dependency.Message == "" && dependency.Version != "" {
-			lines = append(lines, selectedStyle.Render("● ")+fmt.Sprintf("%-8s %s", dependency.Name, dependency.Version))
+			lines = append(lines, selectedStyle.Render("● ")+fmt.Sprintf("%-8s %s", name, sanitizeOutput(dependency.Version)))
 		} else {
-			lines = append(lines, errorStyle.Render("○ ")+fmt.Sprintf("%-8s %s", dependency.Name, dependency.Message))
+			lines = append(lines, errorStyle.Render("○ ")+fmt.Sprintf("%-8s %s", name, sanitizeOutput(dependency.Message)))
 		}
 	}
 	lines = append(lines, "", sectionStyle.Render("Menu"))
@@ -449,10 +509,10 @@ func (m Model) urlInputView() string {
 		m.header("Add a media URL"),
 		subtitleStyle.Render("Paste or type a link supported by yt-dlp."),
 		"",
-		m.input.View(),
+		sanitizedInputView(m.input),
 	}
 	if m.urlError != "" {
-		lines = append(lines, errorStyle.Render(m.urlError))
+		lines = append(lines, errorStyle.Render(sanitizeOutput(m.urlError)))
 	}
 	lines = append(lines, "", mutedStyle.Render("Enter inspect  •  Esc back  •  Ctrl+C quit"))
 	return m.page(lines...)
@@ -501,14 +561,14 @@ func (m Model) resultsView() string {
 		lines := []string{
 			m.header("Media details"),
 			sectionStyle.Render("Title"),
-			normalStyle.Render(titleOrFallback(metadata.Title)),
-			fmt.Sprintf("%s  •  %s", metadata.DisplayUploader(), valueOrUnknown(metadata.Extractor)),
+			normalStyle.Render(sanitizeOutput(titleOrFallback(metadata.Title))),
+			fmt.Sprintf("%s  •  %s", sanitizeOutput(metadata.DisplayUploader()), valueOrUnknown(metadata.Extractor)),
 			fmt.Sprintf("%s  •  Max %s  •  %d video / %d audio formats", downloader.FormatDuration(metadata.Duration), resolution, videoCount, audioCount),
 			fmt.Sprintf("Video resolutions: %s", resolutionList),
 			fmt.Sprintf("Subtitles: %s  •  Auto: %s", trackSummary(metadata.Subtitles), trackSummary(metadata.AutomaticCaptions)),
 		}
 		if m.notice != "" {
-			lines = append(lines, selectedStyle.Render(m.notice))
+			lines = append(lines, selectedStyle.Render(sanitizeOutput(m.notice)))
 		}
 		lines = append(lines, sectionStyle.Render("Actions"))
 		lines = append(lines, m.menu([]string{"Continue", "Inspect another URL", "Return to welcome", "Exit"})...)
@@ -519,8 +579,8 @@ func (m Model) resultsView() string {
 	lines := []string{
 		m.header("Media details"),
 		sectionStyle.Render("Title"),
-		normalStyle.Render(titleOrFallback(metadata.Title)),
-		fmt.Sprintf("Uploader: %s", metadata.DisplayUploader()),
+		normalStyle.Render(sanitizeOutput(titleOrFallback(metadata.Title))),
+		fmt.Sprintf("Uploader: %s", sanitizeOutput(metadata.DisplayUploader())),
 		fmt.Sprintf("Platform: %s", valueOrUnknown(metadata.Extractor)),
 		fmt.Sprintf("Duration: %s  •  Live: %s", downloader.FormatDuration(metadata.Duration), liveStatus),
 		fmt.Sprintf("Maximum resolution: %s", resolution),
@@ -529,10 +589,10 @@ func (m Model) resultsView() string {
 		fmt.Sprintf("Subtitles: %s  •  Automatic captions: %s", trackSummary(metadata.Subtitles), trackSummary(metadata.AutomaticCaptions)),
 	}
 	if metadata.ID != "" {
-		lines = append(lines, mutedStyle.Render("Media ID: "+metadata.ID))
+		lines = append(lines, mutedStyle.Render("Media ID: "+sanitizeOutput(metadata.ID)))
 	}
 	if m.notice != "" {
-		lines = append(lines, "", selectedStyle.Render(m.notice))
+		lines = append(lines, "", selectedStyle.Render(sanitizeOutput(m.notice)))
 	}
 	lines = append(lines, "", sectionStyle.Render("Actions"))
 	lines = append(lines, m.menu([]string{"Continue", "Inspect another URL", "Return to welcome", "Exit"})...)
@@ -544,7 +604,7 @@ func (m Model) errorView() string {
 	lines := []string{
 		m.header("Could not inspect URL"),
 		"",
-		errorStyle.Render(m.fetchError),
+		errorStyle.Render(sanitizeOutput(m.fetchError)),
 		"",
 		sectionStyle.Render("Actions"),
 	}
@@ -557,7 +617,7 @@ func (m Model) header(section string) string {
 	if m.compact() {
 		return sectionStyle.Render(section)
 	}
-	return titleStyle.Render("MediaFetch") + "  " + mutedStyle.Render(m.version) + "\n" + sectionStyle.Render(section)
+	return titleStyle.Render("MediaFetch") + "  " + mutedStyle.Render(sanitizeOutput(m.version)) + "\n" + sectionStyle.Render(sanitizeOutput(section))
 }
 
 func (m Model) menu(options []string) []string {
@@ -609,6 +669,7 @@ func (m Model) compact() bool {
 }
 
 func valueOrUnknown(value string) string {
+	value = sanitizeOutput(value)
 	if strings.TrimSpace(value) == "" {
 		return "Unknown"
 	}
@@ -632,6 +693,7 @@ func trackSummary(tracks map[string][]downloader.Subtitle) string {
 }
 
 func titleOrFallback(title string) string {
+	title = sanitizeOutput(title)
 	if strings.TrimSpace(title) == "" {
 		return "Untitled media"
 	}
