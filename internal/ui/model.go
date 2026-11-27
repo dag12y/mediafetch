@@ -21,6 +21,9 @@ const (
 	fetchingScreen
 	resultsScreen
 	errorScreen
+	preferencesScreen
+	destinationEditScreen
+	reviewScreen
 )
 
 type metadataInspector interface {
@@ -55,23 +58,32 @@ var (
 
 // Model is the state for the MediaFetch terminal workflow.
 type Model struct {
-	version      string
-	dependencies []downloader.Dependency
-	inspector    metadataInspector
-	input        textinput.Model
-	spinner      spinner.Model
+	version          string
+	dependencies     []downloader.Dependency
+	inspector        metadataInspector
+	input            textinput.Model
+	spinner          spinner.Model
+	destinationInput textinput.Model
 
-	screen      screen
-	selected    int
-	width       int
-	height      int
-	urlError    string
-	fetchError  string
-	notice      string
-	targetURL   string
-	metadata    *downloader.Metadata
-	requestID   uint64
-	cancelFetch context.CancelFunc
+	screen           screen
+	selected         int
+	width            int
+	height           int
+	urlError         string
+	fetchError       string
+	notice           string
+	targetURL        string
+	metadata         *downloader.Metadata
+	preferences      downloader.Preferences
+	preferencesReady bool
+	qualityOptions   []downloader.Quality
+	subtitleOptions  []downloader.SubtitleLanguage
+	plan             *downloader.ExecutionPlan
+	planError        string
+	reviewNotice     string
+	destinationError string
+	requestID        uint64
+	cancelFetch      context.CancelFunc
 }
 
 func NewModel(version string, dependencies []downloader.Dependency) Model {
@@ -89,17 +101,25 @@ func NewModel(version string, dependencies []downloader.Dependency) Model {
 	styles.Blurred.Placeholder = mutedStyle
 	input.SetStyles(styles)
 
+	destinationInput := textinput.New()
+	destinationInput.Prompt = "Path  "
+	destinationInput.Placeholder = "~/Downloads"
+	destinationInput.CharLimit = 4096
+	destinationInput.SetWidth(68)
+	destinationInput.SetStyles(styles)
+
 	loading := spinner.New(spinner.WithSpinner(spinner.Line))
 	loading.Style = selectedStyle
 
 	return Model{
-		version:      version,
-		dependencies: dependencies,
-		inspector:    downloader.NewInspector(0),
-		input:        input,
-		spinner:      loading,
-		width:        80,
-		height:       24,
+		version:          version,
+		dependencies:     dependencies,
+		inspector:        downloader.NewInspector(0),
+		input:            input,
+		destinationInput: destinationInput,
+		spinner:          loading,
+		width:            80,
+		height:           24,
 	}
 }
 
@@ -129,6 +149,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen == urlInputScreen {
 			return m.updateInputMessage(msg)
 		}
+		if m.screen == destinationEditScreen {
+			return m.updateDestinationMessage(msg)
+		}
 		return m, nil
 	}
 }
@@ -156,6 +179,12 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateResultsKey(key)
 	case errorScreen:
 		return m.updateErrorKey(key)
+	case preferencesScreen:
+		return m.updatePreferencesKey(key)
+	case destinationEditScreen:
+		return m.updateDestinationKey(msg, key)
+	case reviewScreen:
+		return m.updateReviewKey(key)
 	}
 	return m, nil
 }
@@ -210,11 +239,13 @@ func (m Model) updateResultsKey(key string) (tea.Model, tea.Cmd) {
 	case "enter":
 		switch m.selected {
 		case 0:
-			m.notice = "Download preferences will be available in M2."
+			return m.openPreferences()
 		case 1:
 			m.metadata = nil
 			m.notice = ""
 			m.fetchError = ""
+			m.preferencesReady = false
+			m.plan = nil
 			m.input.Reset()
 			return m.beginURLInput(false)
 		case 2:
@@ -280,6 +311,8 @@ func (m Model) beginInspection(value string) (Model, tea.Cmd) {
 	m.fetchError = ""
 	m.notice = ""
 	m.metadata = nil
+	m.preferencesReady = false
+	m.plan = nil
 	m.screen = fetchingScreen
 	m.selected = 0
 	m.cancelInspection()
@@ -309,6 +342,17 @@ func (m Model) updateMetadataResult(msg metadataResultMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.metadata = &msg.metadata
+	preferences, err := downloader.DefaultPreferences(msg.metadata)
+	if err != nil {
+		m.fetchError = fmt.Sprintf("Could not initialize download preferences: %v", err)
+		m.screen = errorScreen
+		m.selected = 0
+		return m, nil
+	}
+	m.preferences = preferences
+	m.preferencesReady = true
+	m.qualityOptions = downloader.QualityOptionsFor(msg.metadata, preferences.VideoContainer)
+	m.subtitleOptions = downloader.AvailableSubtitleLanguages(msg.metadata)
 	m.screen = resultsScreen
 	m.selected = 0
 	return m, nil
@@ -319,10 +363,18 @@ func (m Model) returnToWelcome() (Model, tea.Cmd) {
 	m.screen = welcomeScreen
 	m.selected = 0
 	m.metadata = nil
+	m.preferencesReady = false
+	m.preferences = downloader.Preferences{}
+	m.qualityOptions = nil
+	m.subtitleOptions = nil
+	m.plan = nil
+	m.planError = ""
+	m.reviewNotice = ""
 	m.fetchError = ""
 	m.urlError = ""
 	m.notice = ""
 	m.input.Blur()
+	m.destinationInput.Blur()
 	return m, nil
 }
 
@@ -340,6 +392,7 @@ func (m *Model) resizeInput() {
 		width = 1
 	}
 	m.input.SetWidth(width)
+	m.destinationInput.SetWidth(width)
 }
 
 func spinnerTick(model spinner.Model) tea.Cmd {
@@ -361,6 +414,12 @@ func (m Model) View() tea.View {
 		content = m.resultsView()
 	case errorScreen:
 		content = m.errorView()
+	case preferencesScreen:
+		content = m.preferencesView()
+	case destinationEditScreen:
+		content = m.destinationView()
+	case reviewScreen:
+		content = m.reviewView()
 	}
 	return tea.NewView(content)
 }

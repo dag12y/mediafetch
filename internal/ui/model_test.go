@@ -94,13 +94,119 @@ func TestInspectionFlowAndResultsActions(t *testing.T) {
 	}
 
 	model, _ = pressKey(t, model, tea.KeyEnter)
-	if !strings.Contains(model.View().Content, "available in M2") {
-		t.Error("Continue did not show its M2 placeholder")
+	if model.screen != preferencesScreen || !strings.Contains(model.View().Content, "Download preferences") {
+		t.Fatal("Continue did not open download preferences")
 	}
+	model, _ = pressKey(t, model, tea.KeyEscape)
 	model.selected = 1
 	model, _ = pressKey(t, model, tea.KeyEnter)
 	if model.screen != urlInputScreen || model.input.Value() != "" {
 		t.Errorf("Inspect another state = screen %v input %q", model.screen, model.input.Value())
+	}
+}
+
+func TestPreferencesReviewNavigationAndPreservation(t *testing.T) {
+	model := newTestModel()
+	metadata, err := downloader.ParseMetadata([]byte(`{
+		"id":"42",
+		"title":"Example media",
+		"original_url":"https://media.example/watch?id=42",
+		"formats":[
+			{"format_id":"combined-720","ext":"mp4","height":720,"vcodec":"avc1","acodec":"aac"},
+			{"format_id":"video-1080","ext":"webm","height":1080,"vcodec":"vp9","acodec":"none"},
+			{"format_id":"audio","ext":"m4a","vcodec":"none","acodec":"aac"}
+		],
+		"subtitles":{"en":[{"ext":"vtt"}]},
+		"automatic_captions":{"es":[{"ext":"vtt"}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preferences, err := downloader.DefaultPreferences(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.metadata = &metadata
+	model.preferences = preferences
+	model.preferencesReady = true
+	model.qualityOptions = downloader.QualityOptionsFor(metadata, preferences.VideoContainer)
+	model.subtitleOptions = downloader.AvailableSubtitleLanguages(metadata)
+	model.screen = resultsScreen
+
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != preferencesScreen || model.preferences.Quality != (downloader.Quality{Height: 720}) {
+		t.Fatalf("initial preference state = screen %v, quality %#v", model.screen, model.preferences.Quality)
+	}
+	model.selected = preferenceQuality
+	model, _ = pressKey(t, model, tea.KeyRight)
+	if !model.preferences.Quality.BestAvailable {
+		t.Fatalf("quality selection = %#v, want Best available", model.preferences.Quality)
+	}
+
+	model.selected = preferenceReview
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != reviewScreen || model.plan == nil || !strings.Contains(model.View().Content, "720p") {
+		t.Fatalf("review state = screen %v plan %#v", model.screen, model.plan)
+	}
+	model.selected = 1
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != preferencesScreen || !model.preferences.Quality.BestAvailable {
+		t.Fatal("editing preferences did not preserve the quality selection")
+	}
+
+	model.selected = preferenceDestination
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != destinationEditScreen {
+		t.Fatal("destination action did not open the path editor")
+	}
+	model, _ = updateModel(t, model, tea.PasteMsg{Content: "~/Media Fetch"})
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != preferencesScreen || !strings.HasSuffix(model.preferences.Destination, "Media Fetch") {
+		t.Fatalf("destination edit state = screen %v destination %q", model.screen, model.preferences.Destination)
+	}
+
+	model.selected = preferenceReview
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.plan == nil || model.plan.Destination != model.preferences.Destination || !model.preferences.Quality.BestAvailable {
+		t.Fatalf("review did not preserve updated preferences: plan %#v prefs %#v", model.plan, model.preferences)
+	}
+	model.selected = 0
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if !strings.Contains(model.reviewNotice, "No download was started") {
+		t.Errorf("Confirm did not remain an M3 placeholder: %q", model.reviewNotice)
+	}
+	model.selected = 2
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != resultsScreen {
+		t.Errorf("Return to metadata screen = %v", model.screen)
+	}
+}
+
+func TestPreferencesHandleUnavailableOptionsAndWelcomeExit(t *testing.T) {
+	model := newTestModel()
+	metadata := downloader.Metadata{
+		Title:       "Audio only",
+		OriginalURL: "https://media.example/audio",
+		Formats:     []downloader.Format{{ID: "audio", VideoCodec: "none", AudioCodec: "opus"}},
+	}
+	preferences, err := downloader.DefaultPreferences(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.metadata = &metadata
+	model.preferences = preferences
+	model.preferencesReady = true
+	model.subtitleOptions = nil
+	model.screen = preferencesScreen
+	model.selected = preferenceSubtitles
+	model, _ = pressKey(t, model, tea.KeyRight)
+	if model.preferences.WriteSubtitles || model.notice == "" {
+		t.Error("unavailable subtitle option was enabled without a message")
+	}
+	model.selected = preferenceCancel
+	model, _ = pressKey(t, model, tea.KeyEnter)
+	if model.screen != welcomeScreen || model.metadata != nil {
+		t.Errorf("cancel action state = screen %v metadata %v", model.screen, model.metadata)
 	}
 }
 

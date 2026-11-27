@@ -4,7 +4,7 @@ MediaFetch is a lightweight terminal application for downloading video and audio
 
 ## Status
 
-**Early development — M1.** MediaFetch checks required tools, accepts a single HTTP or HTTPS media URL, and uses yt-dlp to inspect its metadata. Downloading and download preferences are not implemented yet.
+**Early development — M2.** MediaFetch accepts a single HTTP or HTTPS media URL, inspects it with yt-dlp, and lets you choose download preferences and review a generated command plan. M2 does not execute downloads.
 
 ## Requirements
 
@@ -38,4 +38,4 @@ make clean   # remove build output
 
 ## Usage
 
-Run `mediafetch` (or `make run`) to open the terminal interface. Select **Start download**, paste or type a media URL, and press Enter to inspect it. Use the arrow keys to navigate, Escape to go back or cancel, and Ctrl+C to quit. The Continue action is a placeholder for M2; no media is downloaded. `mediafetch --help` shows command-line help; `mediafetch --version` prints the current version.
+Run `mediafetch` (or `make run`) to open the terminal interface. Select **Start download**, paste or type a media URL, and press Enter to inspect it. Continue to choose the download type, available quality, output format, destination, subtitles, and other options; review the generated yt-dlp command before confirming. The confirmation remains an M3 placeholder, so no media is downloaded. Use the arrow keys to navigate, Enter to select, Escape to go back or cancel, and Ctrl+C to quit. `mediafetch --help` shows command-line help; `mediafetch --version` prints the current version.
