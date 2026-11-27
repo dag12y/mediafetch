@@ -40,3 +40,10 @@ func TestExecuteRejectsUnexpectedArguments(t *testing.T) {
 		t.Errorf("Execute error = %v, want unexpected argument error", err)
 	}
 }
+
+func TestExecuteValidatesInitialURLBeforeStartingUI(t *testing.T) {
+	err := Execute([]string{"--url", "javascript:alert(1)"}, &bytes.Buffer{}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "http:// or https://") {
+		t.Errorf("Execute error = %v, want URL validation error", err)
+	}
+}
