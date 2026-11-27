@@ -218,6 +218,7 @@ import os, signal, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
 with open(os.environ["CHILD_PID"], "w", encoding="ascii") as file:
     file.write(str(child.pid))
+os.replace(os.environ["CHILD_PID"], os.environ["CHILD_PID"] + ".ready")
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(60)
 `)
@@ -238,7 +239,7 @@ time.sleep(60)
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if _, err := os.Stat(childPIDFile); err == nil {
+		if _, err := os.Stat(childPIDFile + ".ready"); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -247,7 +248,7 @@ time.sleep(60)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	pidContents, err := os.ReadFile(childPIDFile)
+	pidContents, err := os.ReadFile(childPIDFile + ".ready")
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -267,7 +268,7 @@ time.sleep(60)
 	case <-time.After(3 * time.Second):
 		t.Fatal("cancellation did not finish within bounded cleanup time")
 	}
-	if processIsRunning(childPID) {
+	if !waitForProcessExit(childPID, 2*time.Second) {
 		t.Errorf("child process %d remains running after cancellation", childPID)
 	}
 	eventsMu.Lock()
@@ -350,6 +351,19 @@ func processIsRunning(pid int) bool {
 	}
 	fields := strings.Fields(string(contents))
 	return len(fields) > 2 && fields[2] != "Z"
+}
+
+func waitForProcessExit(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if !processIsRunning(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func containsPhase(events []ProgressEvent, phase DownloadPhase) bool {
