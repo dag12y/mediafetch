@@ -1,9 +1,13 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/dag12y/mediafetch/internal/downloader"
@@ -13,8 +17,21 @@ type screen int
 
 const (
 	welcomeScreen screen = iota
-	placeholderScreen
+	urlInputScreen
+	fetchingScreen
+	resultsScreen
+	errorScreen
 )
+
+type metadataInspector interface {
+	Inspect(context.Context, string) (downloader.Metadata, error)
+}
+
+type metadataResultMsg struct {
+	requestID uint64
+	metadata  downloader.Metadata
+	err       error
+}
 
 var (
 	titleStyle = lipgloss.NewStyle().
@@ -36,18 +53,53 @@ var (
 			Foreground(lipgloss.Color("#ff6b6b"))
 )
 
-// Model is the state for the M0 welcome interface.
+// Model is the state for the MediaFetch terminal workflow.
 type Model struct {
 	version      string
 	dependencies []downloader.Dependency
-	selected     int
-	screen       screen
+	inspector    metadataInspector
+	input        textinput.Model
+	spinner      spinner.Model
+
+	screen      screen
+	selected    int
+	width       int
+	height      int
+	urlError    string
+	fetchError  string
+	notice      string
+	targetURL   string
+	metadata    *downloader.Metadata
+	requestID   uint64
+	cancelFetch context.CancelFunc
 }
 
 func NewModel(version string, dependencies []downloader.Dependency) Model {
+	input := textinput.New()
+	input.Prompt = "URL  "
+	input.Placeholder = "https://example.com/media"
+	input.CharLimit = 4096
+	input.SetWidth(68)
+	styles := textinput.DefaultStyles(true)
+	styles.Focused.Prompt = sectionStyle
+	styles.Focused.Text = normalStyle
+	styles.Focused.Placeholder = mutedStyle
+	styles.Blurred.Prompt = sectionStyle
+	styles.Blurred.Text = normalStyle
+	styles.Blurred.Placeholder = mutedStyle
+	input.SetStyles(styles)
+
+	loading := spinner.New(spinner.WithSpinner(spinner.Line))
+	loading.Style = selectedStyle
+
 	return Model{
 		version:      version,
 		dependencies: dependencies,
+		inspector:    downloader.NewInspector(0),
+		input:        input,
+		spinner:      loading,
+		width:        80,
+		height:       24,
 	}
 }
 
@@ -56,96 +108,466 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	keyMsg, ok := msg.(tea.KeyPressMsg)
-	if !ok {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.resizeInput()
 		return m, nil
-	}
-
-	switch keyMsg.String() {
-	case "ctrl+c":
-		return m, tea.Quit
-	case "esc":
-		if m.screen == placeholderScreen {
-			m.screen = welcomeScreen
-			return m, nil
+	case metadataResultMsg:
+		return m.updateMetadataResult(msg)
+	case spinner.TickMsg:
+		if m.screen == fetchingScreen {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
 		}
+		return m, nil
+	case tea.KeyPressMsg:
+		return m.updateKey(msg)
+	default:
+		return m, nil
+	}
+}
+
+func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "ctrl+c" {
+		m.cancelInspection()
 		return m, tea.Quit
 	}
 
-	if m.screen == placeholderScreen {
-		return m, nil
+	switch m.screen {
+	case welcomeScreen:
+		return m.updateWelcomeKey(key)
+	case urlInputScreen:
+		return m.updateInputKey(msg, key)
+	case fetchingScreen:
+		if key == "esc" {
+			m.cancelInspection()
+			m.screen = urlInputScreen
+			m.urlError = ""
+			return m, m.input.Focus()
+		}
+	case resultsScreen:
+		return m.updateResultsKey(key)
+	case errorScreen:
+		return m.updateErrorKey(key)
 	}
+	return m, nil
+}
 
-	switch keyMsg.String() {
-	case "up":
-		m.selected = (m.selected + 1) % 2
-	case "down":
+func (m Model) updateWelcomeKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		return m, tea.Quit
+	case "up", "down":
 		m.selected = (m.selected + 1) % 2
 	case "enter":
 		if m.selected == 0 {
-			m.screen = placeholderScreen
-			return m, nil
+			return m.beginURLInput(true)
 		}
 		return m, tea.Quit
 	}
 	return m, nil
 }
 
+func (m Model) updateInputKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.screen = welcomeScreen
+		m.urlError = ""
+		m.selected = 0
+		m.input.Blur()
+		return m, nil
+	case "enter":
+		return m.beginInspection(m.input.Value())
+	}
+
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	if m.urlError != "" {
+		m.urlError = ""
+	}
+	return m, cmd
+}
+
+func (m Model) updateResultsKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		return m.returnToWelcome()
+	case "up":
+		m.selected = (m.selected + 3) % 4
+	case "down":
+		m.selected = (m.selected + 1) % 4
+	case "enter":
+		switch m.selected {
+		case 0:
+			m.notice = "Download preferences will be available in M2."
+		case 1:
+			m.metadata = nil
+			m.notice = ""
+			m.fetchError = ""
+			m.input.Reset()
+			return m.beginURLInput(false)
+		case 2:
+			return m.returnToWelcome()
+		case 3:
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m Model) updateErrorKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.screen = urlInputScreen
+		m.fetchError = ""
+		return m, m.input.Focus()
+	case "up":
+		m.selected = (m.selected + 3) % 4
+	case "down":
+		m.selected = (m.selected + 1) % 4
+	case "enter":
+		switch m.selected {
+		case 0:
+			m.fetchError = ""
+			return m.beginInspection(m.targetURL)
+		case 1:
+			m.fetchError = ""
+			return m.beginURLInput(false)
+		case 2:
+			return m.returnToWelcome()
+		case 3:
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m Model) beginURLInput(clear bool) (Model, tea.Cmd) {
+	m.screen = urlInputScreen
+	m.urlError = ""
+	m.selected = 0
+	if clear {
+		m.input.Reset()
+		m.targetURL = ""
+	}
+	m.resizeInput()
+	return m, m.input.Focus()
+}
+
+func (m Model) beginInspection(value string) (Model, tea.Cmd) {
+	target, err := downloader.ValidateURL(value)
+	if err != nil {
+		m.urlError = err.Error()
+		m.screen = urlInputScreen
+		return m, nil
+	}
+
+	m.targetURL = target
+	m.input.SetValue(target)
+	m.input.CursorEnd()
+	m.urlError = ""
+	m.fetchError = ""
+	m.notice = ""
+	m.metadata = nil
+	m.screen = fetchingScreen
+	m.selected = 0
+	m.cancelInspection()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelFetch = cancel
+	requestID := m.requestID
+	inspect := m.inspector
+	return m, tea.Batch(
+		spinnerTick(m.spinner),
+		func() tea.Msg {
+			metadata, err := inspect.Inspect(ctx, target)
+			return metadataResultMsg{requestID: requestID, metadata: metadata, err: err}
+		},
+	)
+}
+
+func (m Model) updateMetadataResult(msg metadataResultMsg) (tea.Model, tea.Cmd) {
+	if m.screen != fetchingScreen || msg.requestID != m.requestID {
+		return m, nil
+	}
+	m.cancelFetch = nil
+	if msg.err != nil {
+		m.fetchError = msg.err.Error()
+		m.screen = errorScreen
+		m.selected = 0
+		return m, nil
+	}
+	m.metadata = &msg.metadata
+	m.screen = resultsScreen
+	m.selected = 0
+	return m, nil
+}
+
+func (m Model) returnToWelcome() (Model, tea.Cmd) {
+	m.cancelInspection()
+	m.screen = welcomeScreen
+	m.selected = 0
+	m.metadata = nil
+	m.fetchError = ""
+	m.urlError = ""
+	m.notice = ""
+	m.input.Blur()
+	return m, nil
+}
+
+func (m *Model) cancelInspection() {
+	if m.cancelFetch != nil {
+		m.cancelFetch()
+		m.cancelFetch = nil
+	}
+	m.requestID++
+}
+
+func (m *Model) resizeInput() {
+	width := m.width - 12
+	if width < 1 {
+		width = 1
+	}
+	m.input.SetWidth(width)
+}
+
+func spinnerTick(model spinner.Model) tea.Cmd {
+	return tea.Tick(model.Spinner.FPS, func(time.Time) tea.Msg {
+		return model.Tick()
+	})
+}
+
 func (m Model) View() tea.View {
 	var content string
-	if m.screen == placeholderScreen {
-		content = m.placeholderView()
-	} else {
+	switch m.screen {
+	case welcomeScreen:
 		content = m.welcomeView()
+	case urlInputScreen:
+		content = m.urlInputView()
+	case fetchingScreen:
+		content = m.fetchingView()
+	case resultsScreen:
+		content = m.resultsView()
+	case errorScreen:
+		content = m.errorView()
 	}
 	return tea.NewView(content)
 }
 
 func (m Model) welcomeView() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("MediaFetch"))
-	b.WriteString("  ")
-	b.WriteString(mutedStyle.Render(m.version))
-	b.WriteString("\n")
-	b.WriteString(subtitleStyle.Render("A simpler way to download video and audio."))
-	b.WriteString("\n\n")
-
-	b.WriteString(sectionStyle.Render("Dependencies"))
-	b.WriteString("\n")
-	for _, dep := range m.dependencies {
-		if dep.Message == "" && dep.Version != "" {
-			b.WriteString(selectedStyle.Render("● "))
-			b.WriteString(fmt.Sprintf("%-8s %s\n", dep.Name, dep.Version))
-			continue
-		}
-		b.WriteString(errorStyle.Render("○ "))
-		b.WriteString(fmt.Sprintf("%-8s %s\n", dep.Name, dep.Message))
+	lines := []string{
+		m.header("Welcome"),
+		subtitleStyle.Render("A simpler way to download video and audio."),
+		"",
+		sectionStyle.Render("Dependencies"),
 	}
-
-	b.WriteString("\n")
-	b.WriteString(sectionStyle.Render("Menu"))
-	b.WriteString("\n")
-	options := []string{"Start download", "Exit"}
-	for i, option := range options {
-		if i == m.selected {
-			b.WriteString(selectedStyle.Render("> " + option))
+	for _, dependency := range m.dependencies {
+		if dependency.Message == "" && dependency.Version != "" {
+			lines = append(lines, selectedStyle.Render("● ")+fmt.Sprintf("%-8s %s", dependency.Name, dependency.Version))
 		} else {
-			b.WriteString(normalStyle.Render("  " + option))
+			lines = append(lines, errorStyle.Render("○ ")+fmt.Sprintf("%-8s %s", dependency.Name, dependency.Message))
 		}
-		b.WriteString("\n")
 	}
-
-	b.WriteString("\n")
-	b.WriteString(mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc / Ctrl+C quit"))
-	return b.String()
+	lines = append(lines, "", sectionStyle.Render("Menu"))
+	lines = append(lines, m.menu([]string{"Start download", "Exit"})...)
+	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc / Ctrl+C quit"))
+	return m.page(lines...)
 }
 
-func (m Model) placeholderView() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("Start download"))
-	b.WriteString("\n\n")
-	b.WriteString(subtitleStyle.Render("The download workflow is not available in this foundation release."))
-	b.WriteString("\n\n")
-	b.WriteString(mutedStyle.Render("Press Esc to return to the welcome screen."))
-	return b.String()
+func (m Model) urlInputView() string {
+	lines := []string{
+		m.header("Add a media URL"),
+		subtitleStyle.Render("Paste or type a link supported by yt-dlp."),
+		"",
+		m.input.View(),
+	}
+	if m.urlError != "" {
+		lines = append(lines, errorStyle.Render(m.urlError))
+	}
+	lines = append(lines, "", mutedStyle.Render("Enter inspect  •  Esc back  •  Ctrl+C quit"))
+	return m.page(lines...)
+}
+
+func (m Model) fetchingView() string {
+	lines := []string{
+		m.header("Inspecting media"),
+		"",
+		selectedStyle.Render(m.spinner.View()) + "  Fetching media information with yt-dlp...",
+		"",
+		mutedStyle.Render("Press Esc to cancel and return to the URL field."),
+	}
+	return m.page(lines...)
+}
+
+func (m Model) resultsView() string {
+	if m.metadata == nil {
+		return m.page(m.header("Media details"), errorStyle.Render("Metadata is unavailable."))
+	}
+	metadata := m.metadata
+	resolution := "Unknown"
+	if height := metadata.MaxResolution(); height > 0 {
+		resolution = fmt.Sprintf("%dp", height)
+	}
+	videoCount, audioCount := metadata.FormatCounts()
+	resolutions := metadata.VideoResolutions()
+	resolutionNames := make([]string, len(resolutions))
+	for i, height := range resolutions {
+		resolutionNames[i] = fmt.Sprintf("%dp", height)
+	}
+	resolutionList := "None reported"
+	if len(resolutionNames) > 0 {
+		resolutionList = strings.Join(resolutionNames, ", ")
+	}
+	liveStatus := "Unknown"
+	if metadata.IsLive != nil {
+		if *metadata.IsLive {
+			liveStatus = "Live"
+		} else {
+			liveStatus = "No"
+		}
+	}
+
+	if m.compact() {
+		lines := []string{
+			m.header("Media details"),
+			sectionStyle.Render("Title"),
+			normalStyle.Render(titleOrFallback(metadata.Title)),
+			fmt.Sprintf("%s  •  %s", metadata.DisplayUploader(), valueOrUnknown(metadata.Extractor)),
+			fmt.Sprintf("%s  •  Max %s  •  %d video / %d audio formats", downloader.FormatDuration(metadata.Duration), resolution, videoCount, audioCount),
+			fmt.Sprintf("Video resolutions: %s", resolutionList),
+			fmt.Sprintf("Subtitles: %s  •  Auto: %s", trackSummary(metadata.Subtitles), trackSummary(metadata.AutomaticCaptions)),
+		}
+		if m.notice != "" {
+			lines = append(lines, selectedStyle.Render(m.notice))
+		}
+		lines = append(lines, sectionStyle.Render("Actions"))
+		lines = append(lines, m.menu([]string{"Continue", "Inspect another URL", "Return to welcome", "Exit"})...)
+		lines = append(lines, mutedStyle.Render("↑/↓ change action  •  Enter select  •  Esc welcome"))
+		return m.page(lines...)
+	}
+
+	lines := []string{
+		m.header("Media details"),
+		sectionStyle.Render("Title"),
+		normalStyle.Render(titleOrFallback(metadata.Title)),
+		fmt.Sprintf("Uploader: %s", metadata.DisplayUploader()),
+		fmt.Sprintf("Platform: %s", valueOrUnknown(metadata.Extractor)),
+		fmt.Sprintf("Duration: %s  •  Live: %s", downloader.FormatDuration(metadata.Duration), liveStatus),
+		fmt.Sprintf("Maximum resolution: %s", resolution),
+		fmt.Sprintf("Formats: %d video  •  %d audio", videoCount, audioCount),
+		fmt.Sprintf("Video resolutions: %s", resolutionList),
+		fmt.Sprintf("Subtitles: %s  •  Automatic captions: %s", trackSummary(metadata.Subtitles), trackSummary(metadata.AutomaticCaptions)),
+	}
+	if metadata.ID != "" {
+		lines = append(lines, mutedStyle.Render("Media ID: "+metadata.ID))
+	}
+	if m.notice != "" {
+		lines = append(lines, "", selectedStyle.Render(m.notice))
+	}
+	lines = append(lines, "", sectionStyle.Render("Actions"))
+	lines = append(lines, m.menu([]string{"Continue", "Inspect another URL", "Return to welcome", "Exit"})...)
+	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc welcome"))
+	return m.page(lines...)
+}
+
+func (m Model) errorView() string {
+	lines := []string{
+		m.header("Could not inspect URL"),
+		"",
+		errorStyle.Render(m.fetchError),
+		"",
+		sectionStyle.Render("Actions"),
+	}
+	lines = append(lines, m.menu([]string{"Try again", "Edit URL", "Return to welcome", "Exit"})...)
+	lines = append(lines, "", mutedStyle.Render("↑/↓ navigate  •  Enter select  •  Esc edit URL"))
+	return m.page(lines...)
+}
+
+func (m Model) header(section string) string {
+	if m.compact() {
+		return sectionStyle.Render(section)
+	}
+	return titleStyle.Render("MediaFetch") + "  " + mutedStyle.Render(m.version) + "\n" + sectionStyle.Render(section)
+}
+
+func (m Model) menu(options []string) []string {
+	if m.compact() {
+		if m.selected < 0 || m.selected >= len(options) {
+			m.selected = 0
+		}
+		return []string{
+			selectedStyle.Render(fmt.Sprintf("> %s  (%d/%d)", options[m.selected], m.selected+1, len(options))),
+		}
+	}
+	lines := make([]string, len(options))
+	for i, option := range options {
+		if i == m.selected {
+			lines[i] = selectedStyle.Render("> " + option)
+		} else {
+			lines[i] = normalStyle.Render("  " + option)
+		}
+	}
+	return lines
+}
+
+func (m Model) page(lines ...string) string {
+	width := m.width
+	if width <= 0 {
+		width = 80
+	}
+	padding := 2
+	if width < 44 {
+		padding = 0
+	}
+	contentWidth := width - padding*2
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+	wrap := lipgloss.NewStyle().Width(contentWidth)
+	for i := range lines {
+		lines[i] = wrap.Render(lines[i])
+	}
+	verticalPadding := 1
+	if m.compact() {
+		verticalPadding = 0
+	}
+	return lipgloss.NewStyle().Padding(verticalPadding, padding).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) compact() bool {
+	return m.height > 0 && m.height < 13
+}
+
+func valueOrUnknown(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "Unknown"
+	}
+	return value
+}
+
+func trackSummary(tracks map[string][]downloader.Subtitle) string {
+	count := 0
+	for _, variants := range tracks {
+		if len(variants) > 0 {
+			count++
+		}
+	}
+	if count == 0 {
+		return "None reported"
+	}
+	if count == 1 {
+		return "1 language"
+	}
+	return fmt.Sprintf("%d languages", count)
+}
+
+func titleOrFallback(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return "Untitled media"
+	}
+	return title
 }

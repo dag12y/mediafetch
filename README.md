@@ -4,11 +4,11 @@ MediaFetch is a lightweight terminal application for downloading video and audio
 
 ## Status
 
-**Early development — M0 foundation.** The current version checks required tools and provides a welcome screen. Downloading and the interactive download workflow are not implemented yet.
+**Early development — M1.** MediaFetch checks required tools, accepts a single HTTP or HTTPS media URL, and uses yt-dlp to inspect its metadata. Downloading and download preferences are not implemented yet.
 
 ## Requirements
 
-- Go 1.27 or newer to build from source
+- Go 1.27.3 or newer to build from source
 - yt-dlp
 - FFmpeg (includes `ffprobe`)
 
@@ -38,4 +38,4 @@ make clean   # remove build output
 
 ## Usage
 
-Run `mediafetch` (or `make run`) to open the terminal interface. Use the arrow keys to select an option, Enter to confirm, Escape to go back or exit, and Ctrl+C to quit. `mediafetch --help` shows command-line help; `mediafetch --version` prints the current version.
+Run `mediafetch` (or `make run`) to open the terminal interface. Select **Start download**, paste or type a media URL, and press Enter to inspect it. Use the arrow keys to navigate, Escape to go back or cancel, and Ctrl+C to quit. The Continue action is a placeholder for M2; no media is downloaded. `mediafetch --help` shows command-line help; `mediafetch --version` prints the current version.
