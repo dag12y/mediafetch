@@ -42,6 +42,8 @@ type Config struct {
 	SubtitleLanguage       string                    `toml:"subtitle_language" json:"subtitle_language"`
 	SaveThumbnail          bool                      `toml:"save_thumbnail" json:"save_thumbnail"`
 	EmbedMetadata          bool                      `toml:"embed_metadata" json:"embed_metadata"`
+	Notifications          bool                      `toml:"notifications" json:"notifications"`
+	SpeedLimit             string                    `toml:"speed_limit" json:"speed_limit"`
 }
 
 func Defaults() (Config, error) {
@@ -98,13 +100,14 @@ func (c Config) Validate() error {
 			return errors.New("destination directory cannot contain control characters")
 		}
 	}
-	if strings.TrimSpace(c.SubtitleLanguage) != c.SubtitleLanguage {
-		return errors.New("subtitle language cannot have surrounding whitespace")
+	if c.SubtitleLanguage != "" && !validSubtitleLanguage(c.SubtitleLanguage) {
+		return errors.New("subtitle language contains unsupported characters")
 	}
-	for _, r := range c.SubtitleLanguage {
-		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
-			return errors.New("subtitle language contains unsupported characters")
-		}
+	if err := downloader.ValidateRateLimit(c.SpeedLimit); err != nil {
+		return fmt.Errorf("invalid speed limit: %w", err)
+	}
+	if (c.WriteSubtitles || c.WriteAutomaticCaptions) && c.SubtitleLanguage == "" {
+		return errors.New("subtitle language is required when subtitles or captions are enabled")
 	}
 	if c.SubtitleLanguage != "" && !c.WriteSubtitles && !c.WriteAutomaticCaptions {
 		return errors.New("subtitle language requires subtitles or automatic captions to be enabled")
@@ -116,6 +119,10 @@ func (c Config) DownloaderPreferences() (downloader.Preferences, error) {
 	if err := c.Validate(); err != nil {
 		return downloader.Preferences{}, err
 	}
+	destination, err := downloader.ResolveDestination(c.Destination)
+	if err != nil {
+		return downloader.Preferences{}, err
+	}
 	quality := downloader.Quality{BestAvailable: c.QualityMode == QualityBest}
 	if c.QualityMode == QualityExact {
 		quality.Height = c.QualityHeight
@@ -125,13 +132,29 @@ func (c Config) DownloaderPreferences() (downloader.Preferences, error) {
 		Quality:                quality,
 		VideoContainer:         c.VideoContainer,
 		AudioFormat:            c.AudioFormat,
-		Destination:            c.Destination,
+		Destination:            destination,
 		WriteSubtitles:         c.WriteSubtitles,
 		WriteAutomaticCaptions: c.WriteAutomaticCaptions,
 		SubtitleLanguage:       c.SubtitleLanguage,
 		SaveThumbnail:          c.SaveThumbnail,
 		EmbedMetadata:          c.EmbedMetadata,
+		RateLimit:              c.SpeedLimit,
 	}, nil
+}
+
+func validSubtitleLanguage(language string) bool {
+	if language == "" || strings.EqualFold(language, "all") || language[0] == '-' {
+		return false
+	}
+	for _, character := range language {
+		if !((character >= 'a' && character <= 'z') ||
+			(character >= 'A' && character <= 'Z') ||
+			(character >= '0' && character <= '9') ||
+			character == '_' || character == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func FromDownloaderPreferences(p downloader.Preferences) (Config, error) {
@@ -146,6 +169,7 @@ func FromDownloaderPreferences(p downloader.Preferences) (Config, error) {
 		SubtitleLanguage:       p.SubtitleLanguage,
 		SaveThumbnail:          p.SaveThumbnail,
 		EmbedMetadata:          p.EmbedMetadata,
+		SpeedLimit:             p.RateLimit,
 	}
 	if p.Quality.BestAvailable {
 		c.QualityMode = QualityBest

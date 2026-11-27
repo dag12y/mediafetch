@@ -290,7 +290,7 @@ func validateExecutionPlan(plan ExecutionPlan, args []string) error {
 	for i := 6; i < len(args)-2; {
 		arg := args[i]
 		switch arg {
-		case "--format", "--remux-video", "--audio-format":
+		case "--format", "--remux-video", "--audio-format", "--limit-rate":
 			if seen[arg] || i+1 >= len(args)-2 {
 				return fmt.Errorf("invalid or duplicate plan option %q", arg)
 			}
@@ -308,6 +308,10 @@ func validateExecutionPlan(plan ExecutionPlan, args []string) error {
 			case "--audio-format":
 				if !validAudioFormat(AudioFormat(value)) || AudioFormat(value) == AudioBest {
 					return errors.New("plan audio format is unsupported")
+				}
+			case "--limit-rate":
+				if err := ValidateRateLimit(value); err != nil {
+					return fmt.Errorf("plan speed limit is invalid: %w", err)
 				}
 			}
 			i += 2

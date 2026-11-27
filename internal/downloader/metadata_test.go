@@ -281,6 +281,17 @@ func TestInspectorRejectsInvalidURLBeforeRunning(t *testing.T) {
 	}
 }
 
+func TestInspectorRejectsOversizedMetadata(t *testing.T) {
+	inspector := NewInspector(time.Second)
+	inspector.run = func(context.Context, string, ...string) ([]byte, []byte, error) {
+		return make([]byte, maxMetadataOutputBytes+1), nil, nil
+	}
+	_, err := inspector.Inspect(context.Background(), "https://media.example/item")
+	if err == nil || !strings.Contains(err.Error(), "metadata output exceeds") {
+		t.Fatalf("Inspect error = %v, want oversized metadata error", err)
+	}
+}
+
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))

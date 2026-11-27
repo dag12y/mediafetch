@@ -178,6 +178,9 @@ func TestConfigValidationAndReset(t *testing.T) {
 		{"unsupported container", func(c *Config) { c.VideoContainer = "avi" }},
 		{"empty destination", func(c *Config) { c.Destination = " \t" }},
 		{"invalid subtitle language", func(c *Config) { c.SubtitleLanguage = "../secret" }},
+		{"reserved subtitle language", func(c *Config) { c.WriteSubtitles = true; c.SubtitleLanguage = "all" }},
+		{"non-ascii subtitle language", func(c *Config) { c.WriteSubtitles = true; c.SubtitleLanguage = "日本語" }},
+		{"enabled subtitles without language", func(c *Config) { c.WriteAutomaticCaptions = true }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,30 +230,59 @@ func TestPresetSemanticsAndMetadataAvailability(t *testing.T) {
 	if !best.Quality.BestAvailable || best.Quality.Height != 0 {
 		t.Fatalf("best preset should request maximum compatible quality: %#v", best.Quality)
 	}
-	exact, err := ApplyPreset("720p", metadata)
+	exact, err := ApplyPreset("hd", metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if exact.Quality.BestAvailable || exact.Quality.Height != 720 {
 		t.Fatalf("720p preset should request exact quality: %#v", exact.Quality)
 	}
-	if _, err := ApplyPreset("1080p", downloader.Metadata{Formats: metadata.Formats[:1]}); err == nil ||
+	if _, err := ApplyPreset("full-hd", downloader.Metadata{Formats: metadata.Formats[:1]}); err == nil ||
 		!strings.Contains(err.Error(), "exact 1080p") {
 		t.Fatalf("unavailable exact preset error = %v", err)
 	}
-	audio, err := ApplyPreset("audio", metadata)
-	if err != nil || audio.Type != downloader.DownloadAudioOnly {
-		t.Fatalf("audio preset = %#v, %v", audio, err)
+	for _, test := range []struct {
+		name   string
+		format downloader.AudioFormat
+	}{
+		{name: "mp3", format: downloader.AudioMP3},
+		{name: "opus", format: downloader.AudioOpus},
+		{name: "original-audio", format: downloader.AudioBest},
+	} {
+		audio, err := ApplyPreset(test.name, metadata)
+		if err != nil || audio.Type != downloader.DownloadAudioOnly || audio.AudioFormat != test.format {
+			t.Errorf("%s preset = %#v, %v", test.name, audio, err)
+		}
 	}
 	if _, err := ApplyPreset("missing", metadata); err == nil {
 		t.Fatal("expected unknown preset error")
 	}
-	if _, err := ApplyPreset("audio", downloader.Metadata{}); err == nil {
+	if _, err := ApplyPreset("mp3", downloader.Metadata{}); err == nil {
 		t.Fatal("expected audio preset to reject metadata without audio")
 	}
+	if _, err := ApplyPreset("data-saver", metadata); err == nil ||
+		!strings.Contains(err.Error(), "exact 480p") {
+		t.Fatalf("unavailable data-saver preset error = %v", err)
+	}
 	presets := Presets()
-	if len(presets) < 3 || !strings.Contains(presets[0].Description, "maximum") ||
+	if len(presets) < 7 || !strings.Contains(presets[0].Description, "maximum") ||
 		!strings.Contains(presets[1].Description, "Exact") {
 		t.Fatalf("preset descriptions don't clarify quality semantics: %#v", presets)
+	}
+}
+
+func TestDownloaderPreferencesExpandsDestination(t *testing.T) {
+	root := setupPaths(t)
+	cfg, err := Defaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Destination = "~/Media Files"
+	preferences, err := cfg.DownloaderPreferences()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "home", "Media Files"); preferences.Destination != want {
+		t.Errorf("resolved destination = %q, want %q", preferences.Destination, want)
 	}
 }

@@ -100,6 +100,9 @@ func BuildPlan(metadata Metadata, preferences Preferences) (ExecutionPlan, error
 		Args:        []string{"--ignore-config", "--no-playlist", "--no-overwrites", "--paths=" + destination, "--output", "%(title)s [%(id)s].%(ext)s"},
 		Warnings:    []string{"M2 does not create destination directories; M3 must ensure the directory exists before execution."},
 	}
+	if preferences.RateLimit != "" {
+		plan.Args = append(plan.Args, "--limit-rate", preferences.RateLimit)
+	}
 
 	if preferences.Type == DownloadVideoWithAudio {
 		selection, err := selectVideoSource(metadata, preferences.Quality, preferences.VideoContainer)
@@ -186,6 +189,9 @@ func BuildPlan(metadata Metadata, preferences Preferences) (ExecutionPlan, error
 }
 
 func ValidatePreferences(metadata Metadata, preferences Preferences) error {
+	if err := ValidateRateLimit(preferences.RateLimit); err != nil {
+		return err
+	}
 	videoCount, audioCount := metadata.FormatCounts()
 	switch preferences.Type {
 	case DownloadVideoWithAudio:

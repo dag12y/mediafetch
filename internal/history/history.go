@@ -19,7 +19,10 @@ import (
 
 const (
 	DefaultMaxEntries = 100
+	maxAllowedEntries = 1000
 	maxHistorySize    = 4 << 20
+	maxTitleBytes     = 4096
+	maxFieldBytes     = 4096
 )
 
 var storeMu sync.Mutex
@@ -31,6 +34,9 @@ type Entry struct {
 	Extractor    string    `json:"extractor,omitempty"`
 	URL          string    `json:"url,omitempty"`
 	OutputPath   string    `json:"output_path,omitempty"`
+	OutputFormat string    `json:"output_format,omitempty"`
+	SizeBytes    int64     `json:"size_bytes,omitempty"`
+	SizeKnown    bool      `json:"size_known,omitempty"`
 }
 
 type Store struct {
@@ -49,6 +55,8 @@ func DefaultStore() (Store, error) {
 func NewStore(path string, maxEntries int) Store {
 	if maxEntries <= 0 {
 		maxEntries = DefaultMaxEntries
+	} else if maxEntries > maxAllowedEntries {
+		maxEntries = maxAllowedEntries
 	}
 	return Store{Path: path, MaxEntries: maxEntries}
 }
@@ -61,6 +69,9 @@ func (s Store) Add(entry Entry) error {
 		entry.DownloadedAt = time.Now().UTC()
 	}
 	entry.URL = RedactURL(entry.URL)
+	if err := validateEntry(entry); err != nil {
+		return err
+	}
 	storeMu.Lock()
 	defer storeMu.Unlock()
 
@@ -74,6 +85,30 @@ func (s Store) Add(entry Entry) error {
 		entries = append([]Entry(nil), entries[len(entries)-max:]...)
 	}
 	return s.write(entries)
+}
+
+func validateEntry(entry Entry) error {
+	fields := []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{name: "title", value: entry.Title, limit: maxTitleBytes},
+		{name: "media ID", value: entry.MediaID, limit: maxFieldBytes},
+		{name: "extractor", value: entry.Extractor, limit: maxFieldBytes},
+		{name: "URL", value: entry.URL, limit: maxFieldBytes},
+		{name: "output path", value: entry.OutputPath, limit: maxFieldBytes},
+		{name: "output format", value: entry.OutputFormat, limit: 32},
+	}
+	if entry.SizeBytes < 0 {
+		return errors.New("history file size cannot be negative")
+	}
+	for _, field := range fields {
+		if len(field.value) > field.limit {
+			return fmt.Errorf("history %s exceeds the %d-byte limit", field.name, field.limit)
+		}
+	}
+	return nil
 }
 
 // List returns newest entries first. A zero limit returns all saved entries.
@@ -205,6 +240,8 @@ func RedactURL(raw string) string {
 	if parsed.User != nil {
 		parsed.User = nil
 	}
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 	query, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
 		parsed.RawQuery = ""
@@ -235,7 +272,7 @@ func sensitiveQueryKey(key string) bool {
 		return false
 	}
 	for _, marker := range []string{
-		"token", "secret", "signature", "credential", "password", "passwd",
+		"token", "secret", "signature", "credential", "password", "passwd", "sig",
 		"auth", "apikey", "accesskey", "cookie", "session", "jwt", "policy",
 		"oauth", "expires",
 	} {

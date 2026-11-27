@@ -10,14 +10,15 @@ import (
 )
 
 func TestHistoryRedactsSensitiveURLParts(t *testing.T) {
-	raw := "https://user:pass@example.test/watch?v=media-123&id=other&token=secret&X-Amz-Signature=abc&api_key=xyz"
+	raw := "https://user:pass@example.test/watch?v=media-123&id=other&token=secret&sig=abc&X-Amz-Signature=xyz&api_key=key#access_token=fragment-secret"
 	got := RedactURL(raw)
 	for _, want := range []string{"v=media-123", "id=other", "token=%5BREDACTED%5D", "X-Amz-Signature=%5BREDACTED%5D", "api_key=%5BREDACTED%5D"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("redacted URL %q missing %q", got, want)
 		}
 	}
-	if strings.Contains(got, "pass") || strings.Contains(got, "secret") || strings.Contains(got, "abc") || strings.Contains(got, "xyz") {
+	if strings.Contains(got, "pass") || strings.Contains(got, "secret") || strings.Contains(got, "abc") ||
+		strings.Contains(got, "xyz") || strings.Contains(got, "api_key=key") || strings.Contains(got, "#") {
 		t.Fatalf("sensitive URL content remains in %q", got)
 	}
 	if got := RedactURL("http://[bad-url"); got != "[redacted invalid URL]" {
@@ -34,6 +35,9 @@ func TestHistoryBoundedPrivateAndNewestFirst(t *testing.T) {
 			Title:        string(rune('a' + i - 1)),
 			MediaID:      "id",
 			URL:          "https://example.test/watch?v=media-id&access_token=secret",
+			OutputFormat: "mp4",
+			SizeBytes:    1024,
+			SizeKnown:    true,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -47,6 +51,9 @@ func TestHistoryBoundedPrivateAndNewestFirst(t *testing.T) {
 	}
 	if !strings.Contains(entries[0].URL, "v=media-id") || strings.Contains(entries[0].URL, "secret") {
 		t.Fatalf("history URL not safely redacted: %q", entries[0].URL)
+	}
+	if entries[0].OutputFormat != "mp4" || entries[0].SizeBytes != 1024 || !entries[0].SizeKnown {
+		t.Fatalf("history output details not retained: %#v", entries[0])
 	}
 	limited, err := store.List(1)
 	if err != nil || len(limited) != 1 || limited[0].Title != "c" {
@@ -110,6 +117,21 @@ func TestHistoryRejectsOversizedWrites(t *testing.T) {
 	}
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 		t.Fatalf("oversized history was written (stat error: %v)", statErr)
+	}
+}
+
+func TestHistoryRejectsOversizedFieldsBeforeEncoding(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "history.json"), 5)
+	for _, entry := range []Entry{
+		{Title: strings.Repeat("x", maxTitleBytes+1)},
+		{OutputPath: strings.Repeat("x", maxFieldBytes+1)},
+	} {
+		if err := store.Add(entry); err == nil {
+			t.Errorf("oversized history field was accepted: %#v", entry)
+		}
+	}
+	if _, err := os.Stat(store.Path); !os.IsNotExist(err) {
+		t.Errorf("oversized field created history file (stat error %v)", err)
 	}
 }
 

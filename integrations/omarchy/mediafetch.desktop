@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=MediaFetch
+Comment=Download video and audio with yt-dlp
+Exec=mediafetch
+Terminal=true
+Categories=AudioVideo;Network;

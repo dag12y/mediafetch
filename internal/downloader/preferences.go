@@ -60,6 +60,7 @@ type Preferences struct {
 	SubtitleLanguage       string
 	SaveThumbnail          bool
 	EmbedMetadata          bool
+	RateLimit              string
 }
 
 type SubtitleLanguage struct {
@@ -182,6 +183,7 @@ func ResolveDestination(value string) (string, error) {
 	if value == "" {
 		return "", fmt.Errorf("destination directory cannot be empty")
 	}
+
 	for _, r := range value {
 		if unicode.IsControl(r) {
 			return "", fmt.Errorf("destination directory cannot contain control characters")
@@ -204,4 +206,27 @@ func ResolveDestination(value string) (string, error) {
 		return "", fmt.Errorf("resolve destination directory: %w", err)
 	}
 	return filepath.Clean(absolute), nil
+}
+
+// ValidateRateLimit accepts yt-dlp's integer rate values with optional SI
+// suffixes, for example "512K" or "2M".
+func ValidateRateLimit(value string) error {
+	if value == "" {
+		return nil
+	}
+	unit := value[len(value)-1]
+	digits := value
+	switch unit {
+	case 'K', 'k', 'M', 'm', 'G', 'g', 'T', 't':
+		digits = value[:len(value)-1]
+	}
+	if digits == "" || digits[0] == '0' {
+		return fmt.Errorf("speed limit must be a positive integer with an optional K, M, G, or T suffix")
+	}
+	for _, character := range digits {
+		if character < '0' || character > '9' {
+			return fmt.Errorf("speed limit must be a positive integer with an optional K, M, G, or T suffix")
+		}
+	}
+	return nil
 }

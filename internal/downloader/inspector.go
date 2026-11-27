@@ -12,6 +12,8 @@ import (
 )
 
 const defaultInspectionTimeout = 90 * time.Second
+const maxMetadataOutputBytes = 32 << 20
+const maxInspectionDiagnosticBytes = 32 << 10
 
 type processRunner func(context.Context, string, ...string) ([]byte, []byte, error)
 
@@ -52,6 +54,9 @@ func (i *Inspector) Inspect(parent context.Context, rawURL string) (Metadata, er
 		target,
 	}
 	stdout, stderr, err := i.run(ctx, i.executable, args...)
+	if len(stdout) > maxMetadataOutputBytes {
+		return Metadata{}, fmt.Errorf("yt-dlp metadata output exceeds the %d-byte limit", maxMetadataOutputBytes)
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return Metadata{}, fmt.Errorf("metadata inspection timed out after %s; check your connection and try again", i.timeout)
@@ -78,12 +83,32 @@ func (i *Inspector) Inspect(parent context.Context, rawURL string) (Metadata, er
 
 func runProcess(ctx context.Context, executable string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{limit: maxMetadataOutputBytes + 1}
+	stderr := &limitedBuffer{limit: maxInspectionDiagnosticBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
 }
+
+type limitedBuffer struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *limitedBuffer) Write(value []byte) (int, error) {
+	remaining := b.limit - b.buffer.Len()
+	if remaining > 0 {
+		if len(value) > remaining {
+			_, _ = b.buffer.Write(value[:remaining])
+		} else {
+			_, _ = b.buffer.Write(value)
+		}
+	}
+	return len(value), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte { return b.buffer.Bytes() }
 
 func looksLikePlaylistError(message string) bool {
 	lower := strings.ToLower(message)

@@ -98,6 +98,34 @@ func TestBuildPlanRejectsMissingCompatibleQualityAndUnsafeFormatID(t *testing.T)
 	}
 }
 
+func TestBuildPlanValidatesAndAppliesRateLimit(t *testing.T) {
+	metadata, err := ParseMetadata(readFixture(t, "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preferences, err := DefaultPreferences(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preferences.Destination = t.TempDir()
+	preferences.RateLimit = "2M"
+	plan, err := BuildPlan(metadata, preferences)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(plan.Args, "--limit-rate") ||
+		plan.Args[indexString(plan.Args, "--limit-rate")+1] != "2M" {
+		t.Fatalf("plan omitted validated speed limit: %#v", plan.Args)
+	}
+
+	for _, invalid := range []string{"0", "-1M", "2M --exec", "1.5M", "01K"} {
+		preferences.RateLimit = invalid
+		if _, err := BuildPlan(metadata, preferences); err == nil {
+			t.Errorf("BuildPlan accepted invalid speed limit %q", invalid)
+		}
+	}
+}
+
 func TestBuildPlanHandlesAudioFormatsAndTranscoding(t *testing.T) {
 	tests := []struct {
 		name        string

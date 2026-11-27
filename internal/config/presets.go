@@ -12,13 +12,17 @@ type Preset struct {
 	Mode        QualityMode
 	Height      int
 	AudioOnly   bool
+	AudioFormat downloader.AudioFormat
 }
 
 var builtInPresets = []Preset{
 	{Name: "best", Description: "Best / maximum compatible resolution available", Mode: QualityBest},
-	{Name: "1080p", Description: "Exact 1080p resolution", Mode: QualityExact, Height: 1080},
-	{Name: "720p", Description: "Exact 720p resolution", Mode: QualityExact, Height: 720},
-	{Name: "audio", Description: "Audio only, MP3", AudioOnly: true},
+	{Name: "full-hd", Description: "Exact 1080p resolution", Mode: QualityExact, Height: 1080},
+	{Name: "hd", Description: "Exact 720p resolution", Mode: QualityExact, Height: 720},
+	{Name: "data-saver", Description: "Exact 480p resolution", Mode: QualityExact, Height: 480},
+	{Name: "mp3", Description: "Audio only, converted to MP3", AudioOnly: true, AudioFormat: downloader.AudioMP3},
+	{Name: "opus", Description: "Audio only, converted to Opus", AudioOnly: true, AudioFormat: downloader.AudioOpus},
+	{Name: "original-audio", Description: "Audio only, preserve the best available source format", AudioOnly: true, AudioFormat: downloader.AudioBest},
 }
 
 func Presets() []Preset {
@@ -46,7 +50,7 @@ func ApplyPreset(name string, metadata downloader.Metadata) (downloader.Preferen
 		for _, option := range downloader.AvailableDownloadTypes(metadata) {
 			if option == downloader.DownloadAudioOnly {
 				preferences.Type = downloader.DownloadAudioOnly
-				preferences.AudioFormat = downloader.AudioMP3
+				preferences.AudioFormat = preset.AudioFormat
 				return preferences, nil
 			}
 		}
