@@ -172,8 +172,8 @@ func TestPreferencesReviewNavigationAndPreservation(t *testing.T) {
 	}
 	model.selected = 0
 	model, _ = pressKey(t, model, tea.KeyEnter)
-	if !strings.Contains(model.reviewNotice, "No download was started") {
-		t.Errorf("Confirm did not remain an M3 placeholder: %q", model.reviewNotice)
+	if model.screen != downloadErrorScreen || !strings.Contains(model.downloadError, "executor") {
+		t.Errorf("confirm without an executor state = screen %v error %q", model.screen, model.downloadError)
 	}
 	model.selected = 2
 	model, _ = pressKey(t, model, tea.KeyEnter)
