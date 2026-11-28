@@ -5,6 +5,8 @@
 - **M2: Download preferences and command builder** — complete: metadata-driven quality/subtitle choices, output preferences, size estimates, and validated execution plans.
 - **M3: Download execution, progress, and cancellation** — complete: asynchronous TUI and CLI execution, progress, cancellation, postprocessing, and output detection.
 - **M4: Configuration, clipboard, and usability improvements** — complete: XDG configuration, presets, CLI commands, local history, explicit clipboard actions, and completion actions.
-- **M5: Release and Omarchy integration** — complete locally: Linux diagnostics, optional terminal/desktop helpers, local install/uninstall, and release archive generation.
+- **M5: Release and Omarchy integration** — complete: Linux diagnostics, optional terminal/desktop helpers, local install/uninstall, and [public v0.1.0 release archives](https://github.com/dag12y/mediafetch/releases/tag/v0.1.0).
 
-Playlist browsing and batch downloads remain deferred. No release has been published; see the [completion report](reports/v0.1.0-completion.md) for verification and remaining limitations.
+[v0.1.1](https://github.com/dag12y/mediafetch/releases/tag/v0.1.1) improves support for direct media URLs, concurrent history writes, and inspection cancellation. CI exercises video and audio downloads against a local HTTP fixture.
+
+Playlist browsing and batch downloads remain deferred. See the [v0.1.0 completion report](reports/v0.1.0-completion.md) for release verification and remaining limitations.

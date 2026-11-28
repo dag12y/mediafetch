@@ -99,6 +99,8 @@ type rawMetadata struct {
 	Duration          *float64              `json:"duration"`
 	OriginalURL       string                `json:"original_url"`
 	WebpageURL        string                `json:"webpage_url"`
+	URL               string                `json:"url"`
+	Direct            bool                  `json:"direct"`
 	Extractor         string                `json:"extractor"`
 	ExtractorKey      string                `json:"extractor_key"`
 	Thumbnail         string                `json:"thumbnail"`
@@ -112,12 +114,17 @@ type rawMetadata struct {
 
 // ParseMetadata parses yt-dlp's single-json output into a stable metadata model.
 func ParseMetadata(data []byte) (Metadata, error) {
+	metadata, _, err := parseMetadata(data)
+	return metadata, err
+}
+
+func parseMetadata(data []byte) (Metadata, string, error) {
 	var raw rawMetadata
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return Metadata{}, fmt.Errorf("could not parse yt-dlp metadata: %w", err)
+		return Metadata{}, "", fmt.Errorf("could not parse yt-dlp metadata: %w", err)
 	}
 	if strings.EqualFold(raw.Type, "playlist") || hasEntries(raw.Entries) {
-		return Metadata{}, ErrPlaylistUnsupported
+		return Metadata{}, "", ErrPlaylistUnsupported
 	}
 
 	extractor := raw.Extractor
@@ -136,6 +143,19 @@ func ParseMetadata(data []byte) (Metadata, error) {
 		raw.Formats[i].FormatNote = cleanText(raw.Formats[i].FormatNote)
 	}
 
+	// For direct files, yt-dlp may return a format ID and container without
+	// identifying the actual streams.
+	var directProbeURL string
+	if raw.Direct && len(raw.Formats) == 1 {
+		format := raw.Formats[0]
+		if format.VideoCodec == "" || format.AudioCodec == "" || (format.HasVideo() && format.Height == 0) {
+			directProbeURL = raw.URL
+			if directProbeURL == "" {
+				directProbeURL = originalURL
+			}
+		}
+	}
+
 	return Metadata{
 		ID:                cleanText(raw.ID),
 		Title:             cleanText(raw.Title),
@@ -149,7 +169,7 @@ func ParseMetadata(data []byte) (Metadata, error) {
 		Formats:           raw.Formats,
 		Subtitles:         raw.Subtitles,
 		AutomaticCaptions: raw.AutomaticCaptions,
-	}, nil
+	}, directProbeURL, nil
 }
 
 func hasEntries(entries json.RawMessage) bool {

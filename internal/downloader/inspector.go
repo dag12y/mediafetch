@@ -3,10 +3,13 @@ package downloader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -14,10 +17,11 @@ import (
 const defaultInspectionTimeout = 90 * time.Second
 const maxMetadataOutputBytes = 32 << 20
 const maxInspectionDiagnosticBytes = 32 << 10
+const directProbeTimeout = 10 * time.Second
 
 type processRunner func(context.Context, string, ...string) ([]byte, []byte, error)
 
-// Inspector retrieves metadata without downloading media files.
+// Inspector retrieves metadata without saving media files.
 type Inspector struct {
 	executable string
 	timeout    time.Duration
@@ -57,13 +61,10 @@ func (i *Inspector) Inspect(parent context.Context, rawURL string) (Metadata, er
 	if len(stdout) > maxMetadataOutputBytes {
 		return Metadata{}, fmt.Errorf("yt-dlp metadata output exceeds the %d-byte limit", maxMetadataOutputBytes)
 	}
+	if err := i.contextError(ctx); err != nil {
+		return Metadata{}, err
+	}
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Metadata{}, fmt.Errorf("metadata inspection timed out after %s; check your connection and try again", i.timeout)
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return Metadata{}, context.Canceled
-		}
 		if errors.Is(err, exec.ErrNotFound) {
 			return Metadata{}, errors.New("yt-dlp was not found on PATH; install yt-dlp and try again")
 		}
@@ -78,11 +79,100 @@ func (i *Inspector) Inspect(parent context.Context, rawURL string) (Metadata, er
 		return Metadata{}, describeInspectionFailure(details)
 	}
 
-	return ParseMetadata(stdout)
+	metadata, directProbeURL, err := parseMetadata(stdout)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if probeURL, err := ValidateURL(directProbeURL); err == nil {
+		probeErr := i.probeDirectFormat(ctx, probeURL, &metadata.Formats[0])
+		if err := i.contextError(ctx); err != nil {
+			return Metadata{}, err
+		}
+		if probeErr != nil {
+			return Metadata{}, probeErr
+		}
+	}
+	return metadata, nil
+}
+
+func (i *Inspector) contextError(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("metadata inspection timed out after %s; check your connection and try again", i.timeout)
+	}
+	return ctx.Err()
+}
+
+func (i *Inspector) probeDirectFormat(parent context.Context, target string, format *Format) error {
+	ctx, cancel := context.WithTimeout(parent, directProbeTimeout)
+	defer cancel()
+
+	stdout, _, err := i.run(ctx, "ffprobe",
+		"-v", "error",
+		"-protocol_whitelist", "http,https,httpproxy,tcp,tls",
+		"-tls_verify", "1",
+		"-show_entries", "stream=codec_type,codec_name,width,height:stream_disposition=attached_pic",
+		"-of", "json", "-i", target,
+	)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("direct media inspection timed out after %s; check your connection and try again", directProbeTimeout)
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return errors.New("ffprobe is required to inspect this direct media URL; install FFmpeg and try again")
+	}
+	if err != nil {
+		return errors.New("ffprobe could not inspect the direct media file")
+	}
+	var probe struct {
+		Streams []struct {
+			Type        string `json:"codec_type"`
+			Codec       string `json:"codec_name"`
+			Width       int    `json:"width"`
+			Height      int    `json:"height"`
+			Disposition struct {
+				AttachedPic int `json:"attached_pic"`
+			} `json:"disposition"`
+		} `json:"streams"`
+	}
+	if len(stdout) > maxMetadataOutputBytes || json.Unmarshal(stdout, &probe) != nil {
+		return errors.New("ffprobe returned invalid direct media metadata")
+	}
+
+	format.VideoCodec, format.AudioCodec = "none", "none"
+	format.Width, format.Height = 0, 0
+	for _, stream := range probe.Streams {
+		if stream.Codec == "" {
+			continue
+		}
+		switch stream.Type {
+		case "video":
+			if stream.Disposition.AttachedPic == 0 && format.VideoCodec == "none" {
+				format.VideoCodec = stream.Codec
+				format.Width, format.Height = stream.Width, stream.Height
+			}
+		case "audio":
+			if format.AudioCodec == "none" {
+				format.AudioCodec = stream.Codec
+			}
+		}
+	}
+	if !format.HasVideo() && !format.HasAudio() {
+		return errors.New("ffprobe found no audio or video streams in the direct media file")
+	}
+	return nil
 }
 
 func runProcess(ctx context.Context, executable string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// Bound pipe draining even when a descendant leaves the process group.
+	cmd.WaitDelay = 500 * time.Millisecond
 	stdout := &limitedBuffer{limit: maxMetadataOutputBytes + 1}
 	stderr := &limitedBuffer{limit: maxInspectionDiagnosticBytes}
 	cmd.Stdout = stdout

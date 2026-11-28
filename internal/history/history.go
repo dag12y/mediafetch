@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -24,8 +24,6 @@ const (
 	maxTitleBytes     = 4096
 	maxFieldBytes     = 4096
 )
-
-var storeMu sync.Mutex
 
 type Entry struct {
 	DownloadedAt time.Time `json:"downloaded_at"`
@@ -72,8 +70,11 @@ func (s Store) Add(entry Entry) error {
 	if err := validateEntry(entry); err != nil {
 		return err
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	lock, err := s.lockForWrite()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 
 	entries, err := s.read()
 	if err != nil {
@@ -119,8 +120,6 @@ func (s Store) List(limit int) ([]Entry, error) {
 	if limit < 0 {
 		return nil, errors.New("history list limit cannot be negative")
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
 	entries, err := s.read()
 	if err != nil {
 		return nil, err
@@ -141,12 +140,42 @@ func (s Store) Clear() error {
 	if s.Path == "" {
 		return errors.New("history path cannot be empty")
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	if _, err := os.Lstat(s.Path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	lock, err := s.lockForWrite()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if err := os.Remove(s.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear history %q: %w", s.Path, err)
 	}
 	return nil
+}
+
+func (s Store) lockForWrite() (*os.File, error) {
+	dir := filepath.Dir(s.Path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create history directory %q: %w", dir, err)
+	}
+	// Lock a stable file because writes replace the history file by rename.
+	// Closing releases the lock without removing the file that other writers open.
+	lock, err := os.OpenFile(s.Path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open history lock: %w", err)
+	}
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			lock.Close()
+			return nil, fmt.Errorf("lock history: %w", err)
+		}
+		return lock, nil
+	}
 }
 
 func (s Store) maxEntries() int {
@@ -193,9 +222,6 @@ func (s Store) write(entries []Entry) error {
 
 func atomicWrite(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create history directory %q: %w", dir, err)
-	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary history file: %w", err)

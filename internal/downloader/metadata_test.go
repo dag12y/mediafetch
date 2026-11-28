@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,91 @@ func TestInspectorHonorsCancellationAndTimeout(t *testing.T) {
 			t.Errorf("Inspect error = %v, want timeout message", err)
 		}
 	})
+}
+
+func TestInspectorCancellationStopsChildrenWithOpenPipes(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	t.Setenv("MEDIAFETCH_TEST_CHILD_PID", pidFile)
+	inspector := NewInspector(time.Minute)
+	inspector.executable = filepath.Join(dir, "yt-dlp")
+	script := `#!/bin/sh
+sleep 15 &
+printf '%s\n' "$!" > "$MEDIAFETCH_TEST_CHILD_PID.tmp"
+mv "$MEDIAFETCH_TEST_CHILD_PID.tmp" "$MEDIAFETCH_TEST_CHILD_PID"
+wait
+`
+	if err := os.WriteFile(inspector.executable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := inspector.Inspect(ctx, "https://media.example/item")
+		done <- err
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	var childPID int
+	for childPID == 0 {
+		select {
+		case <-ticker.C:
+			if contents, err := os.ReadFile(pidFile); err == nil {
+				childPID, err = strconv.Atoi(strings.TrimSpace(string(contents)))
+				if err != nil || childPID <= 0 {
+					t.Fatalf("invalid child PID %q", contents)
+				}
+			}
+		case err := <-done:
+			t.Fatalf("inspection exited before cancellation: %v", err)
+		case <-timeout.C:
+			t.Fatal("inspection subprocess did not start")
+		}
+	}
+	t.Cleanup(func() {
+		if processIsRunning(childPID) {
+			if child, err := os.FindProcess(childPID); err == nil {
+				_ = child.Kill()
+			}
+		}
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Inspect error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("inspection did not finish after cancellation")
+	}
+	if !waitForProcessExit(childPID, time.Second) {
+		t.Fatalf("inspection child %d is still running", childPID)
+	}
+}
+
+func TestInspectorProbesDirectAudioWithoutCountingCoverArt(t *testing.T) {
+	inspector := NewInspector(time.Second)
+	inspector.run = func(_ context.Context, executable string, args ...string) ([]byte, []byte, error) {
+		if executable == "yt-dlp" {
+			return []byte(`{"direct":true,"url":"https://media.example/track.mp3","formats":[{"format_id":"mp3","ext":"mp3","vcodec":"none"}]}`), nil, nil
+		}
+		if executable != "ffprobe" || args[len(args)-1] != "https://media.example/track.mp3" {
+			t.Fatalf("unexpected probe command: %s %v", executable, args)
+		}
+		return []byte(`{"streams":[{"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},{"codec_type":"audio","codec_name":"mp3"}]}`), nil, nil
+	}
+	metadata, err := inspector.Inspect(context.Background(), "https://media.example/redirect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	format := metadata.Formats[0]
+	if format.Kind() != FormatAudioOnly || format.ID != "mp3" || format.Height != 0 {
+		t.Fatalf("unexpected probed format: %#v", format)
+	}
 }
 
 func TestInspectorRejectsInvalidURLBeforeRunning(t *testing.T) {

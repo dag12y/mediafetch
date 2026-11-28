@@ -1,8 +1,13 @@
 package history
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,6 +110,67 @@ func TestHistoryErrorsDoNotOverwriteCorruption(t *testing.T) {
 	}
 	if err := NewStore(filepath.Join(t.TempDir(), "not-a-dir", "history"), 1).Clear(); err != nil {
 		t.Fatalf("clear missing history: %v", err)
+	}
+}
+
+func TestHistoryConcurrentProcesses(t *testing.T) {
+	const workers = 12
+	const entriesPerWorker = 4
+	const pathKey = "MEDIAFETCH_TEST_HISTORY_PATH"
+	const workerKey = "MEDIAFETCH_TEST_HISTORY_WORKER"
+	if path := os.Getenv(pathKey); path != "" {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
+		}
+		store := NewStore(path, DefaultMaxEntries)
+		for i := range entriesPerWorker {
+			if err := store.Add(Entry{MediaID: fmt.Sprintf("%s-%d", os.Getenv(workerKey), i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+
+	store := NewStore(filepath.Join(t.TempDir(), "history.json"), DefaultMaxEntries)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	gateReader, gateWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateReader.Close()
+	defer gateWriter.Close()
+	var commands []*exec.Cmd
+	var output [workers]bytes.Buffer
+	for i := range workers {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHistoryConcurrentProcesses$")
+		cmd.Stdin = gateReader
+		cmd.Stdout, cmd.Stderr = &output[i], &output[i]
+		cmd.Env = append(os.Environ(), pathKey+"="+store.Path, fmt.Sprintf("%s=%d", workerKey, i))
+		if err := cmd.Start(); err != nil {
+			t.Error(err)
+			break
+		}
+		commands = append(commands, cmd)
+	}
+	if err := gateWriter.Close(); err != nil {
+		t.Error(err)
+	}
+	for i, cmd := range commands {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("worker %d: %v\n%s", i, err, &output[i])
+		}
+	}
+	entries, err := store.List(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unique := make(map[string]bool)
+	for _, entry := range entries {
+		unique[entry.MediaID] = true
+	}
+	if want := workers * entriesPerWorker; len(entries) != want || len(unique) != want {
+		t.Fatalf("got %d entries (%d unique), want %d", len(entries), len(unique), want)
 	}
 }
 

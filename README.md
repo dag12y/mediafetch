@@ -4,7 +4,7 @@ MediaFetch is a lightweight terminal application for inspecting media URLs and d
 
 ## Status
 
-MediaFetch v0.1.0 implements the M0–M5 core workflow and provides Linux amd64 and arm64 release archives. The default source build identifies as `0.1.0-dev`; release builds embed their requested version.
+MediaFetch v0.1.1 provides Linux amd64 and arm64 release archives. The default source build identifies as `0.1.1-dev`; release builds embed their requested version.
 
 ## Requirements
 
@@ -16,17 +16,20 @@ MediaFetch detects required tools on `PATH` and reports installation guidance; i
 
 ## Install a release
 
-Choose `amd64` or `arm64` for `ARCH`, then download, verify, extract, and install the v0.1.0 binaries:
+Choose `amd64` or `arm64` for `ARCH`, then download, verify, extract, and install the v0.1.1 binaries:
 
 ```sh
 ARCH=amd64 # or arm64
-BASE_URL=https://github.com/dag12y/mediafetch/releases/download/v0.1.0
-curl -fLO "$BASE_URL/mediafetch-0.1.0-linux-$ARCH.tar.gz"
-curl -fLO "$BASE_URL/mediafetch-0.1.0-SHA256SUMS"
-grep "mediafetch-0.1.0-linux-$ARCH.tar.gz$" mediafetch-0.1.0-SHA256SUMS | sha256sum --check -
-tar -xzf "mediafetch-0.1.0-linux-$ARCH.tar.gz"
-install -Dm755 "mediafetch-0.1.0-linux-$ARCH" "$HOME/.local/bin/mediafetch"
-install -Dm755 "mediafetch-omarchy-0.1.0-linux-$ARCH" "$HOME/.local/bin/mediafetch-omarchy"
+VERSION=0.1.1
+BASE_URL=https://github.com/dag12y/mediafetch/releases/download/v$VERSION
+ARCHIVE=mediafetch-$VERSION-linux-$ARCH.tar.gz
+CHECKSUMS=mediafetch-$VERSION-SHA256SUMS
+curl -fLO "$BASE_URL/$ARCHIVE"
+curl -fLO "$BASE_URL/$CHECKSUMS"
+grep -F "  $ARCHIVE" "$CHECKSUMS" | sha256sum --check -
+tar -xzf "$ARCHIVE"
+install -Dm755 "mediafetch-$VERSION-linux-$ARCH" "$HOME/.local/bin/mediafetch"
+install -Dm755 "mediafetch-omarchy-$VERSION-linux-$ARCH" "$HOME/.local/bin/mediafetch-omarchy"
 ```
 
 Ensure `~/.local/bin` is on `PATH`. The `mediafetch-omarchy` launcher is optional.
@@ -81,14 +84,14 @@ make test                          # Run unit tests
 make fmt
 make vet
 make check                         # Format check, vet, tests, race tests, and build
-make release-linux VERSION=0.1.0   # Build local Linux archives and SHA-256 checksums
+make release-linux VERSION=0.1.1   # Build local Linux archives and SHA-256 checksums
 make clean
 ```
 
-The local HTTP/FFmpeg integration test is opt-in and uses a generated synthetic fixture:
+CI runs the local HTTP integration test against a generated media file using yt-dlp and FFmpeg. Run it locally with:
 
 ```sh
-MEDIAFETCH_LOCAL_INTEGRATION=1 go test ./internal/downloader -run '^TestLocalHTTPDownloadAndAudioPostprocessing$'
+MEDIAFETCH_LOCAL_INTEGRATION=1 go test ./internal/app -run '^TestLocalHTTPDownloadAndAudioPostprocessing$'
 ```
 
 No test requires external media URLs. The release target only creates local artifacts in `dist/`; it does not publish them.

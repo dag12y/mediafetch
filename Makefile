@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0-dev
+VERSION ?= 0.1.1-dev
 BIN_DIR := bin
 BIN := $(BIN_DIR)/mediafetch
 LAUNCHER := $(BIN_DIR)/mediafetch-omarchy

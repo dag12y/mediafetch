@@ -22,7 +22,7 @@ import (
 )
 
 // Version is overridden by the build with -ldflags.
-var Version = "0.1.0-dev"
+var Version = "0.1.1-dev"
 
 type metadataInspector interface {
 	Inspect(context.Context, string) (downloader.Metadata, error)
